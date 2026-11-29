@@ -1,0 +1,83 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$SIGNING_PASSWORD" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "SIGNING_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "SIGNING_PASSWORD=$SIGNING_PASSWORD" >> "$GITHUB_ENV"
+            echo "Signing with the release key"
+          else
+            echo "No signing secrets: release APK uses the debug key"
+          fi
+
+      - name: Run Anti-Corruption & Crypto Unit Tests
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build Debug and Release APKs
+        run: |
+          ./gradlew assembleDebug assembleRelease --stacktrace
+
+      - name: Show signing certificate
+        run: |
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -E "DN|SHA-256" || true
+
+      - name: Read version
+        id: ver
+        run: echo "name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
+
+      - name: Rename APKs
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk out/VeraPocket-v${{ steps.ver.outputs.name }}-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk out/VeraPocket-v${{ steps.ver.outputs.name }}.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeraPocket-apk
+          path: out/*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.name }}
+          name: VeraPocket v${{ steps.ver.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          files: out/VeraPocket-v${{ steps.ver.outputs.name }}.apk
+          make_latest: true
+          body: |
+            Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android (Android 8.0+ / No Root required).
+            - **100% Offline Privacy**: Zero `INTERNET` permission & Zero plaintext temp files on disk
+            - **VeraCrypt v5 Compatible**: AES-256, Serpent-256, Twofish-256 (XTS) + SHA-512, SHA-256, BLAKE2s-256, Whirlpool + PIM + Keyfiles
+            - **5-Layer Anti-Corruption Guard**: Read-Only Shield default, Atomic Pre-Image Rollback Journal (`.vpjournal`), Embedded Backup Header auto-rescue & repair, and mirrored FAT1/FAT2 verification
