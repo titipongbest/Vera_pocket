@@ -2,10 +2,12 @@ package com.titipong.verapocket.crypto
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * VeraCrypt Volume Header v5 (512 effective bytes inside a 65,536-byte header slot).
- * Exact layout verified against VeraCrypt src/Common/Volumes.c and Volumes.h.
  */
 data class DecryptedHeaderInfo(
     val cipher: VeraCryptCipher,
@@ -34,7 +36,7 @@ object VeraCryptHeader {
     const val SALT_OFFSET = 0
     const val SALT_SIZE = 64
     const val ENCRYPTED_DATA_OFFSET = 64
-    const val ENCRYPTED_DATA_SIZE = 448 // 512 - 64
+    const val ENCRYPTED_DATA_SIZE = 448
 
     const val OFFSET_MAGIC = 64
     const val OFFSET_HEADER_VERSION = 68
@@ -54,7 +56,6 @@ object VeraCryptHeader {
     const val CURRENT_HEADER_VERSION = 0x0005
     const val MIN_REQUIRED_PROGRAM_VERSION = 0x010B
     const val STANDARD_DATA_AREA_OFFSET = 131_072L
-    const val BACKUP_HEADER_GROUP_SIZE = 131_072L
     const val PRIMARY_HEADER_OFFSET = 0L
     const val HIDDEN_HEADER_OFFSET = 65_536L
     const val BACKUP_PRIMARY_OFFSET_FROM_END = 131_072L
@@ -62,8 +63,9 @@ object VeraCryptHeader {
     const val DEFAULT_SECTOR_SIZE = 512
 
     /**
-     * Attempts to decrypt a 512-byte VeraCrypt header using the supplied password (after keyfile processing).
-     * If [preferredHash] or [preferredCipher] are null, tests standard combinations automatically.
+     * Decrypts a 512-byte VeraCrypt header.
+     * When [preferredHash] is null ("Auto"), derives PBKDF2 hashes in parallel across CPU cores
+     * just like Desktop VeraCrypt's `EncryptionThreadPool`, then tests all single & cascade ciphers!
      */
     fun tryDecryptHeader(
         encryptedHeader512: ByteArray,
@@ -78,44 +80,115 @@ object VeraCryptHeader {
         }
 
         val salt = encryptedHeader512.copyOfRange(SALT_OFFSET, SALT_OFFSET + SALT_SIZE)
-        val hashesToTry = preferredHash?.let { listOf(it) } ?: VeraCryptHash.entries
         val ciphersToTry = preferredCipher?.let { listOf(it) } ?: VeraCryptCipher.entries
 
-        val candidate = ByteArray(HEADER_EFFECTIVE_SIZE)
+        // Single explicitly chosen hash
+        if (preferredHash != null) {
+            return testSingleHash(
+                encryptedHeader512 = encryptedHeader512,
+                effectivePasswordBytes = effectivePasswordBytes,
+                salt = salt,
+                hash = preferredHash,
+                pim = pim,
+                ciphersToTry = ciphersToTry,
+                overrideIterations = overrideIterations
+            )
+        }
 
+        // Auto mode: run all 4 PBKDF2 hashes concurrently across multi-core CPU
+        val pbkdf2Hashes = VeraCryptHash.pbkdf2Hashes
+        val winner = AtomicReference<DecryptedHeaderInfo?>(null)
+        val poolSize = Runtime.getRuntime().availableProcessors().coerceIn(2, pbkdf2Hashes.size)
+        val pool = Executors.newFixedThreadPool(poolSize)
         try {
-            for (hash in hashesToTry) {
-                val derivedKey = VeraCryptKdf.deriveHeaderKeys(
-                    passwordBytes = effectivePasswordBytes,
-                    salt = salt,
-                    hash = hash,
-                    pim = pim,
-                    outputBytes = 64,
-                    overrideIterations = overrideIterations
-                )
-                try {
-                    for (cipher in ciphersToTry) {
-                        System.arraycopy(encryptedHeader512, 0, candidate, 0, HEADER_EFFECTIVE_SIZE)
-                        XtsEngine(cipher, derivedKey).use { headerXts ->
-                            headerXts.decryptBuffer(
-                                buffer = candidate,
-                                offset = ENCRYPTED_DATA_OFFSET,
-                                length = ENCRYPTED_DATA_SIZE,
-                                startDataUnitNo = 0L
-                            )
-                        }
-
-                        val parsed = parseAndValidateDecryptedHeader(candidate, cipher, hash, pim)
-                        if (parsed != null) {
-                            return parsed
-                        }
+            val tasks = pbkdf2Hashes.map { hash ->
+                Callable {
+                    if (winner.get() != null) return@Callable
+                    val found = testSingleHash(
+                        encryptedHeader512 = encryptedHeader512,
+                        effectivePasswordBytes = effectivePasswordBytes,
+                        salt = salt,
+                        hash = hash,
+                        pim = pim,
+                        ciphersToTry = ciphersToTry,
+                        overrideIterations = overrideIterations
+                    )
+                    if (found != null && !winner.compareAndSet(null, found)) {
+                        found.wipeSecrets()
                     }
-                } finally {
-                    SecureBytes.wipe(derivedKey)
                 }
+            }
+            pool.invokeAll(tasks)
+        } finally {
+            pool.shutdownNow()
+        }
+
+        winner.get()?.let { return it }
+
+        // If PBKDF2 didn't match and sufficient heap is available, also probe Argon2id (VeraCrypt 1.26.20+)
+        val maxHeapBytes = Runtime.getRuntime().maxMemory()
+        val neededBytes = VeraCryptHash.ARGON2ID.argon2MemoryKiB(pim).toLong() * 1024L
+        if (overrideIterations != null || maxHeapBytes >= neededBytes + (96L * 1024L * 1024L)) {
+            val argonCiphers = ciphersToTry.filter { it.xtsTotalKeyBytes <= 64 }
+            if (argonCiphers.isNotEmpty()) {
+                return runCatching {
+                    testSingleHash(
+                        encryptedHeader512 = encryptedHeader512,
+                        effectivePasswordBytes = effectivePasswordBytes,
+                        salt = salt,
+                        hash = VeraCryptHash.ARGON2ID,
+                        pim = pim,
+                        ciphersToTry = argonCiphers,
+                        overrideIterations = overrideIterations
+                    )
+                }.getOrNull()
+            }
+        }
+        return null
+    }
+
+    private fun testSingleHash(
+        encryptedHeader512: ByteArray,
+        effectivePasswordBytes: ByteArray,
+        salt: ByteArray,
+        hash: VeraCryptHash,
+        pim: Int,
+        ciphersToTry: List<VeraCryptCipher>,
+        overrideIterations: Int?
+    ): DecryptedHeaderInfo? {
+        val maxKeyBytes = if (hash.isArgon2) 64 else ciphersToTry.maxOf { it.xtsTotalKeyBytes }
+        val derivedKey = try {
+            VeraCryptKdf.deriveHeaderKeys(
+                passwordBytes = effectivePasswordBytes,
+                salt = salt,
+                hash = hash,
+                pim = pim,
+                outputBytes = maxKeyBytes,
+                overrideIterations = overrideIterations
+            )
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
+
+        val candidate = ByteArray(HEADER_EFFECTIVE_SIZE)
+        try {
+            for (cipher in ciphersToTry) {
+                if (derivedKey.size < cipher.xtsTotalKeyBytes) continue
+                System.arraycopy(encryptedHeader512, 0, candidate, 0, HEADER_EFFECTIVE_SIZE)
+                XtsEngine(cipher, derivedKey).use { headerXts ->
+                    headerXts.decryptBuffer(
+                        buffer = candidate,
+                        offset = ENCRYPTED_DATA_OFFSET,
+                        length = ENCRYPTED_DATA_SIZE,
+                        startDataUnitNo = 0L
+                    )
+                }
+                val parsed = parseAndValidateDecryptedHeader(candidate, cipher, hash, pim)
+                if (parsed != null) return parsed
             }
             return null
         } finally {
+            SecureBytes.wipe(derivedKey)
             SecureBytes.wipe(candidate)
         }
     }
@@ -174,8 +247,7 @@ object VeraCryptHeader {
             OFFSET_MASTER_KEYDATA,
             OFFSET_MASTER_KEYDATA + cipher.xtsTotalKeyBytes
         )
-        // Reject weak identical XTS halves per VeraCrypt NIST SP 800-38E check
-        val half = cipher.keySizeBytes
+        val half = cipher.primaryKeyTotalBytes
         if (SecureBytes.constantTimeEquals(
                 masterKeys.copyOfRange(0, half),
                 masterKeys.copyOfRange(half, half * 2)
@@ -201,18 +273,12 @@ object VeraCryptHeader {
         )
     }
 
-    /**
-     * Builds a full 65,536-byte VeraCrypt header slot:
-     * - Bytes 0..63: fresh CSPRNG 64-byte salt
-     * - Bytes 64..511: XTS-encrypted v5 header
-     * - Bytes 512..65535: XTS-encrypted random padding (indistinguishable from random data)
-     */
     fun buildEncryptedHeaderSlot(
         effectivePasswordBytes: ByteArray,
         cipher: VeraCryptCipher,
         hash: VeraCryptHash,
         pim: Int,
-        masterKeyData64: ByteArray,
+        masterKeyData: ByteArray,
         volumeDataSize: Long,
         encryptedAreaStart: Long = STANDARD_DATA_AREA_OFFSET,
         encryptedAreaLength: Long = volumeDataSize,
@@ -221,14 +287,17 @@ object VeraCryptHeader {
         flags: Int = 0,
         overrideIterations: Int? = null
     ): ByteArray {
-        require(masterKeyData64.size >= cipher.xtsTotalKeyBytes) {
+        require(!hash.isArgon2 || cipher.xtsTotalKeyBytes <= 64) {
+            "Argon2id รองรับเฉพาะอัลกอริทึมเดี่ยว (AES-256, Serpent-256, Twofish-256)"
+        }
+        require(masterKeyData.size >= cipher.xtsTotalKeyBytes) {
             "Master key data must be at least ${cipher.xtsTotalKeyBytes} bytes"
         }
-        val half = cipher.keySizeBytes
+        val half = cipher.primaryKeyTotalBytes
         require(
             !SecureBytes.constantTimeEquals(
-                masterKeyData64.copyOfRange(0, half),
-                masterKeyData64.copyOfRange(half, half * 2)
+                masterKeyData.copyOfRange(0, half),
+                masterKeyData.copyOfRange(half, half * 2)
             )
         ) { "Primary and secondary XTS master keys must not be identical" }
 
@@ -241,14 +310,13 @@ object VeraCryptHeader {
             salt = salt,
             hash = hash,
             pim = pim,
-            outputBytes = 64,
+            outputBytes = cipher.xtsTotalKeyBytes,
             overrideIterations = overrideIterations
         )
 
         try {
             System.arraycopy(salt, 0, plainHeader, SALT_OFFSET, SALT_SIZE)
-            System.arraycopy(masterKeyData64, 0, fullMasterKeyArea, 0, cipher.xtsTotalKeyBytes)
-            // Fill remaining unused cascade master key bytes with CSPRNG bytes like VeraCrypt
+            System.arraycopy(masterKeyData, 0, fullMasterKeyArea, 0, cipher.xtsTotalKeyBytes)
             if (cipher.xtsTotalKeyBytes < MASTER_KEYDATA_SIZE) {
                 val tail = SecureBytes.randomBytes(MASTER_KEYDATA_SIZE - cipher.xtsTotalKeyBytes)
                 System.arraycopy(

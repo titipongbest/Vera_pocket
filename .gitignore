@@ -5,9 +5,11 @@
 .DS_Store
 /build/
 /app/build/
+/app/src/androidTest/assets/
 /captures/
 .externalNativeBuild/
 .cxx/
 /out/
+/emu-artifacts/
 *.jks
 *.keystore

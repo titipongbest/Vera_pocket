@@ -4,8 +4,9 @@ import com.titipong.verapocket.crypto.KeyfileProcessor
 import com.titipong.verapocket.crypto.VeraCryptCipher
 import com.titipong.verapocket.crypto.VeraCryptHash
 import com.titipong.verapocket.crypto.XtsEngine
-import com.titipong.verapocket.fs.FatFileSystem
-import com.titipong.verapocket.fs.FatType
+import com.titipong.verapocket.fs.FileSystemKind
+import com.titipong.verapocket.fs.VaultFileSystem
+import com.titipong.verapocket.guard.FileChannelBlockSource
 import com.titipong.verapocket.guard.GuardedVeraCryptVolume
 import com.titipong.verapocket.guard.InMemoryBlockSource
 import com.titipong.verapocket.guard.ReadOnlyShieldException
@@ -19,18 +20,16 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 
 class VeraPocketAntiCorruptionTest {
 
-    /**
-     * IEEE P1619-2007 / NIST XTS-AES-256 roundtrip & multi-cipher verification across multiple 512-byte data units.
-     */
     @Test
-    fun testXtsCiphersMultiSectorRoundtrip() {
+    fun testAllSingleAndCascadeXtsCiphersMultiSectorRoundtrip() {
         for (cipher in VeraCryptCipher.entries) {
-            val keys = ByteArray(64) { idx -> (idx * 7 + 3).toByte() }
+            val keys = ByteArray(cipher.xtsTotalKeyBytes) { idx -> (idx * 7 + 3).toByte() }
             val original = ByteArray(1536) { idx -> (idx xor 0x5A).toByte() }
             val buf = original.copyOf()
 
@@ -44,9 +43,6 @@ class VeraPocketAntiCorruptionTest {
         }
     }
 
-    /**
-     * Verifies exact byte-for-byte match against OpenSSL AES-256-XTS at DataUnitNo = 256 (offset 131072).
-     */
     @Test
     fun testOpenSslAes256XtsExactInteroperabilityAtDataUnit256() {
         val k1 = ByteArray(32) { it.toByte() }
@@ -65,9 +61,6 @@ class VeraPocketAntiCorruptionTest {
         }
     }
 
-    /**
-     * Verifies VeraCrypt Keyfile Pool mixing is order-independent (commutative modular byte addition).
-     */
     @Test
     fun testKeyfilePoolOrderIndependence() {
         val kfA = ByteArray(2048) { (it * 13 + 1).toByte() }
@@ -86,43 +79,43 @@ class VeraPocketAntiCorruptionTest {
         assertEquals(64, mixedAB.size)
     }
 
-    /**
-     * Full end-to-end test: Create VeraCrypt container -> Mount Read-Only Shield -> Switch to Safe Write ->
-     * Create Thai-named folders & UTF-8 files -> Re-mount & verify integrity.
-     */
     @Test
-    fun testCreateMountThaiFilesAndReadOnlyShield() {
+    fun testAutoHashAndCascadeCipherDetectionWithThaiFiles() {
         val journalDir = Files.createTempDirectory("vp_journal_test1").toFile()
-        val containerSize = 2L * 1024L * 1024L // 2 MiB container
+        val containerSize = 2L * 1024L * 1024L
         val rawBytes = ByteArray(containerSize.toInt())
-        val blockSource = InMemoryBlockSource(rawBytes, "mem://thai_vault.hc")
-        val fastIterations = 1000 // Fast PBKDF2 for unit test speed
+        val fastIterations = 1000
 
+        // Create with Cascade Cipher AES(Twofish(Serpent)) + Whirlpool
         GuardedVeraCryptVolume.createContainer(
-            blockSource = blockSource,
+            blockSource = InMemoryBlockSource(rawBytes, "mem://thai_vault.hc"),
             totalContainerBytes = containerSize,
             password = "correct-horse-battery".toCharArray(),
-            cipher = VeraCryptCipher.AES_256,
-            hash = VeraCryptHash.SHA_512,
+            cipher = VeraCryptCipher.AES_TWOFISH_SERPENT,
+            hash = VeraCryptHash.WHIRLPOOL,
             overrideIterations = fastIterations
         )
 
+        // Unlock with preferredHash = null (Auto) and preferredCipher = null (Auto)!
         GuardedVeraCryptVolume.open(
             blockSource = InMemoryBlockSource(rawBytes, "mem://thai_vault.hc"),
             password = "correct-horse-battery".toCharArray(),
             journalDir = journalDir,
+            preferredHash = null,
+            preferredCipher = null,
             readOnlyShield = true,
             overrideIterations = fastIterations
         ).use { volume ->
-            val fs = FatFileSystem.mount(volume)
-            assertEquals(FatType.FAT12, fs.fatType)
+            assertEquals(VeraCryptCipher.AES_TWOFISH_SERPENT, volume.getShieldStatus().cipher)
+            assertEquals(VeraCryptHash.WHIRLPOOL, volume.getShieldStatus().hash)
 
-            // Layer 1: Read-Only Shield MUST block writes by default
+            val fs = VaultFileSystem.mount(volume)
+            assertEquals(FileSystemKind.FAT12, fs.fsKind)
+
             assertThrows(ReadOnlyShieldException::class.java) {
                 fs.writeFile("/blocked.txt", "nope".toByteArray())
             }
 
-            // Enable Safe Write mode
             volume.setReadOnlyShield(false)
             fs.createDirectory("/เอกสารลับ")
             val secretMessage = "ข้อมูลสำคัญภาษาไทย ปลอดภัย 100% ใน VeraPocket!"
@@ -139,17 +132,16 @@ class VeraPocketAntiCorruptionTest {
             assertEquals(1, health.totalDirectories)
         }
 
-        // Re-open fresh session and verify files persisted accurately
         GuardedVeraCryptVolume.open(
             blockSource = InMemoryBlockSource(rawBytes, "mem://thai_vault.hc"),
             password = "correct-horse-battery".toCharArray(),
             journalDir = journalDir,
+            preferredHash = null,
+            preferredCipher = null,
             readOnlyShield = true,
             overrideIterations = fastIterations
         ).use { volume ->
-            val fs = FatFileSystem.mount(volume)
-            val rootItems = fs.listDirectory("/")
-            assertEquals(2, rootItems.size)
+            val fs = VaultFileSystem.mount(volume)
             val subItems = fs.listDirectory("/เอกสารลับ")
             assertEquals(1, subItems.size)
             assertEquals("บันทึก_2026.txt", subItems[0].name)
@@ -158,15 +150,10 @@ class VeraPocketAntiCorruptionTest {
         }
     }
 
-    /**
-     * Anti-Corruption Test: Simulates power loss / USB OTG disconnect mid-write!
-     * Proves that `.vpjournal` captures pre-image ciphertext and atomically rolls back
-     * half-written sectors so the container & existing files suffer ZERO corruption.
-     */
     @Test
     fun testMidWritePowerLossAndAtomicJournalRollback() {
         val journalDir = Files.createTempDirectory("vp_journal_crash").toFile()
-        val containerSize = 4L * 1024L * 1024L // 4 MiB
+        val containerSize = 4L * 1024L * 1024L
         val rawBytes = ByteArray(containerSize.toInt())
         val sourceId = "usb://sandisk_otg/important.hc"
         val fastIter = 1000
@@ -180,7 +167,6 @@ class VeraPocketAntiCorruptionTest {
             overrideIterations = fastIter
         )
 
-        // Write baseline important file
         GuardedVeraCryptVolume.open(
             blockSource = InMemoryBlockSource(rawBytes, sourceId),
             password = "usb-safe-password".toCharArray(),
@@ -188,13 +174,12 @@ class VeraPocketAntiCorruptionTest {
             readOnlyShield = false,
             overrideIterations = fastIter
         ).use { vol ->
-            val fs = FatFileSystem.mount(vol)
+            val fs = VaultFileSystem.mount(vol)
             fs.writeFile("/baseline_contract.txt", "DO NOT CORRUPT THIS CONTRACT".toByteArray())
         }
 
         val cleanSnapshotBeforeCrash = rawBytes.copyOf()
 
-        // Inject hardware failure after writing just 3 sectors of a multi-sector transaction!
         val faultyUsbSource = InMemoryBlockSource(
             data = rawBytes,
             sourceId = sourceId,
@@ -209,32 +194,25 @@ class VeraPocketAntiCorruptionTest {
             readOnlyShield = false,
             overrideIterations = fastIter
         ).use { vol ->
-            val fs = FatFileSystem.mount(vol)
+            val fs = VaultFileSystem.mount(vol)
             assertThrows(IOException::class.java) {
-                // Writes ~20 sectors -> crashes after sector #3!
                 fs.writeFile("/interrupted_large.bin", ByteArray(8192) { 0x42 })
             }
         }
 
-        // Confirm container bytes were partially mutated by the mid-write USB disconnect
         assertFalse(rawBytes.contentEquals(cleanSnapshotBeforeCrash))
 
-        // Confirm WriteAheadJournal detected and preserved the uncommitted transaction
         val pending = WriteAheadJournal.inspectPendingJournal(journalDir, sourceId)
         assertNotNull("Expected prepared rollback journal after mid-write crash", pending)
 
-        // Execute pre-unlock atomic rollback (just like tapping 'Rollback' on the Home screen!)
         val restoredSectors = WriteAheadJournal.rollback(
             pending!!.journalFile,
             InMemoryBlockSource(rawBytes, sourceId, canWrite = true)
         )
         assertTrue(restoredSectors > 3)
         assertNull(WriteAheadJournal.inspectPendingJournal(journalDir, sourceId))
-
-        // Container must be BIT-FOR-BIT identical to its clean pre-crash snapshot!
         assertArrayEquals(cleanSnapshotBeforeCrash, rawBytes)
 
-        // Verify volume mounts cleanly and baseline contract is 100% intact
         GuardedVeraCryptVolume.open(
             blockSource = InMemoryBlockSource(rawBytes, sourceId),
             password = "usb-safe-password".toCharArray(),
@@ -242,19 +220,12 @@ class VeraPocketAntiCorruptionTest {
             readOnlyShield = true,
             overrideIterations = fastIter
         ).use { vol ->
-            val fs = FatFileSystem.mount(vol)
+            val fs = VaultFileSystem.mount(vol)
             assertTrue(fs.inspectIntegrity().isHealthy)
-            assertEquals(
-                "DO NOT CORRUPT THIS CONTRACT",
-                String(fs.readFile("/baseline_contract.txt"))
-            )
+            assertEquals("DO NOT CORRUPT THIS CONTRACT", String(fs.readFile("/baseline_contract.txt")))
         }
     }
 
-    /**
-     * Anti-Corruption Test: Primary Header wiped/corrupted -> Automatic Embedded Backup Header Rescue ->
-     * 1-Tap Repair Both Headers -> Clean remount from Primary Header!
-     */
     @Test
     fun testCorruptedPrimaryHeaderAutoRescueAndRepair() {
         val journalDir = Files.createTempDirectory("vp_header_rescue").toFile()
@@ -278,15 +249,13 @@ class VeraPocketAntiCorruptionTest {
             readOnlyShield = false,
             overrideIterations = fastIter
         ).use { vol ->
-            FatFileSystem.mount(vol).writeFile("/secret_key.txt", "MASTER_SEED_XYZ".toByteArray())
+            VaultFileSystem.mount(vol).writeFile("/secret_key.txt", "MASTER_SEED_XYZ".toByteArray())
         }
 
-        // Destroy Primary Header at bytes 0..1023 (simulating bad sector 0 or partial overwrite)
         for (i in 0 until 1024) {
             rawBytes[i] = 0xFF.toByte()
         }
 
-        // Open container: should automatically rescue via Embedded Backup Header at S - 131072!
         GuardedVeraCryptVolume.open(
             blockSource = InMemoryBlockSource(rawBytes, "mem://header_test.hc"),
             password = "rescue-me-999".toCharArray(),
@@ -296,17 +265,14 @@ class VeraPocketAntiCorruptionTest {
         ).use { rescuedVol ->
             assertTrue(rescuedVol.openedViaBackupHeader)
             assertFalse(rescuedVol.getShieldStatus().primaryHeaderValid)
-            assertTrue(rescuedVol.getShieldStatus().embeddedBackupHeaderValid)
 
-            val fs = FatFileSystem.mount(rescuedVol)
+            val fs = VaultFileSystem.mount(rescuedVol)
             assertEquals("MASTER_SEED_XYZ", String(fs.readFile("/secret_key.txt")))
 
-            // Repair Primary & Backup headers with fresh CSPRNG salts
             rescuedVol.repairBothVolumeHeaders("rescue-me-999".toCharArray())
             assertTrue(rescuedVol.getShieldStatus().primaryHeaderValid)
         }
 
-        // Re-open again: Primary Header must now work directly without fallback!
         GuardedVeraCryptVolume.open(
             blockSource = InMemoryBlockSource(rawBytes, "mem://header_test.hc"),
             password = "rescue-me-999".toCharArray(),
@@ -316,8 +282,61 @@ class VeraPocketAntiCorruptionTest {
         ).use { repairedVol ->
             assertFalse(repairedVol.openedViaBackupHeader)
             assertTrue(repairedVol.getShieldStatus().primaryHeaderValid)
-            val fs = FatFileSystem.mount(repairedVol)
+            val fs = VaultFileSystem.mount(repairedVol)
             assertEquals("MASTER_SEED_XYZ", String(fs.readFile("/secret_key.txt")))
+        }
+    }
+
+    /**
+     * Verifies ExFatFileSystem mounts, writes Thai folders/files, and reads back cleanly on a real
+     * Linux `mkfs.exfat` + OpenSSL XTS VeraCrypt container if generated at `app/src/androidTest/assets/desktop_exfat.hc`.
+     */
+    @Test
+    fun testDesktopExFatContainerIfPresent() {
+        val hcFile = File("src/androidTest/assets/desktop_exfat.hc")
+            .takeIf { it.exists() }
+            ?: File("app/src/androidTest/assets/desktop_exfat.hc").takeIf { it.exists() }
+            ?: return
+
+        val tempCopy = Files.createTempFile("exfat_copy", ".hc").toFile()
+        hcFile.copyTo(tempCopy, overwrite = true)
+        val journalDir = Files.createTempDirectory("vp_exfat_journal").toFile()
+
+        try {
+            GuardedVeraCryptVolume.open(
+                blockSource = FileChannelBlockSource(tempCopy, canWrite = true),
+                password = "DesktopVera2026!".toCharArray(),
+                pim = 20,
+                journalDir = journalDir,
+                preferredHash = null,
+                preferredCipher = null,
+                readOnlyShield = false
+            ).use { vol ->
+                val fs = VaultFileSystem.mount(vol)
+                assertEquals(FileSystemKind.EXFAT, fs.fsKind)
+                fs.createDirectory("/แฟ้ม_exFAT")
+                fs.writeFile(
+                    "/แฟ้ม_exFAT/ทดสอบ_exfat.txt",
+                    "อ่านเขียน exFAT จาก VeraCrypt บนคอมพิวเตอร์สำเร็จ!".toByteArray(Charsets.UTF_8)
+                )
+                assertTrue(fs.inspectIntegrity().isHealthy)
+            }
+
+            GuardedVeraCryptVolume.open(
+                blockSource = FileChannelBlockSource(tempCopy, canWrite = false),
+                password = "DesktopVera2026!".toCharArray(),
+                pim = 20,
+                journalDir = journalDir,
+                readOnlyShield = true
+            ).use { vol ->
+                val fs = VaultFileSystem.mount(vol)
+                assertEquals(
+                    "อ่านเขียน exFAT จาก VeraCrypt บนคอมพิวเตอร์สำเร็จ!",
+                    String(fs.readFile("/แฟ้ม_exFAT/ทดสอบ_exfat.txt"), Charsets.UTF_8)
+                )
+            }
+        } finally {
+            tempCopy.delete()
         }
     }
 

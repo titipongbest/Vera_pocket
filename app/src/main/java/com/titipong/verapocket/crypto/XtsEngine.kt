@@ -8,7 +8,7 @@ import org.bouncycastle.crypto.params.KeyParameter
 import java.io.Closeable
 
 /**
- * IEEE P1619 XTS mode matching VeraCrypt's src/Common/Xts.c.
+ * IEEE P1619 XTS mode matching VeraCrypt's `src/Common/Xts.c` and `Crypto.c` (single + cascades).
  * Each XTS data unit is fixed at 512 bytes (32 x 16-byte cipher blocks).
  */
 class XtsEngine(
@@ -23,42 +23,67 @@ class XtsEngine(
         private const val GF128_FEEDBACK = 0x87
     }
 
-    private val primaryKey: ByteArray
-    private val secondaryKey: ByteArray
-    private val encryptCipher: BlockCipher
-    private val decryptCipher: BlockCipher
-    private val tweakCipher: BlockCipher
+    private class SingleCipherStage(
+        primitive: PrimitiveBlockCipher,
+        val k1: ByteArray,
+        val k2: ByteArray
+    ) {
+        val encryptCipher: BlockCipher = createPrimitive(primitive).apply {
+            init(true, KeyParameter(k1))
+        }
+        val decryptCipher: BlockCipher = createPrimitive(primitive).apply {
+            init(false, KeyParameter(k1))
+        }
+        val tweakCipher: BlockCipher = createPrimitive(primitive).apply {
+            init(true, KeyParameter(k2))
+        }
+
+        fun close() {
+            SecureBytes.wipe(k1)
+            SecureBytes.wipe(k2)
+            encryptCipher.reset()
+            decryptCipher.reset()
+            tweakCipher.reset()
+        }
+
+        companion object {
+            private fun createPrimitive(p: PrimitiveBlockCipher): BlockCipher = when (p) {
+                PrimitiveBlockCipher.AES -> AESEngine.newInstance()
+                PrimitiveBlockCipher.SERPENT -> SerpentEngine()
+                PrimitiveBlockCipher.TWOFISH -> TwofishEngine()
+            }
+        }
+    }
+
+    private val stages: List<SingleCipherStage>
+    private val primaryConcatenated: ByteArray
+    private val secondaryConcatenated: ByteArray
 
     @Volatile
     private var closed = false
 
     init {
-        val keyLen = cipherType.keySizeBytes
-        require(concatenatedKeys.size >= keyLen * 2) {
-            "XTS requires ${keyLen * 2} key bytes, got ${concatenatedKeys.size}"
+        val totalNeeded = cipherType.xtsTotalKeyBytes
+        require(concatenatedKeys.size >= totalNeeded) {
+            "XTS ${cipherType.displayName} requires $totalNeeded key bytes, got ${concatenatedKeys.size}"
         }
-        primaryKey = concatenatedKeys.copyOfRange(0, keyLen)
-        secondaryKey = concatenatedKeys.copyOfRange(keyLen, keyLen * 2)
+        val half = cipherType.primaryKeyTotalBytes
+        primaryConcatenated = concatenatedKeys.copyOfRange(0, half)
+        secondaryConcatenated = concatenatedKeys.copyOfRange(half, totalNeeded)
 
-        encryptCipher = newBlockCipher(cipherType).apply {
-            init(true, KeyParameter(primaryKey))
-        }
-        decryptCipher = newBlockCipher(cipherType).apply {
-            init(false, KeyParameter(primaryKey))
-        }
-        tweakCipher = newBlockCipher(cipherType).apply {
-            init(true, KeyParameter(secondaryKey))
+        stages = cipherType.encryptionChain.mapIndexed { idx, primitive ->
+            val off = idx * 32
+            SingleCipherStage(
+                primitive = primitive,
+                k1 = primaryConcatenated.copyOfRange(off, off + 32),
+                k2 = secondaryConcatenated.copyOfRange(off, off + 32)
+            )
         }
     }
 
     fun isVulnerableIdenticalKeyPair(): Boolean =
-        SecureBytes.constantTimeEquals(primaryKey, secondaryKey)
+        SecureBytes.constantTimeEquals(primaryConcatenated, secondaryConcatenated)
 
-    /**
-     * Encrypts [length] bytes in-place starting at [offset], aligned to 16-byte blocks.
-     * For volume headers (448 bytes), [startDataUnitNo] is 0.
-     * For volume sectors at host byte offset H, [startDataUnitNo] is H / 512.
-     */
     @Synchronized
     fun encryptBuffer(
         buffer: ByteArray,
@@ -70,7 +95,10 @@ class XtsEngine(
         require(length >= 0 && length % BLOCK_SIZE == 0) {
             "XTS length ($length) must be a multiple of $BLOCK_SIZE"
         }
-        processBuffer(buffer, offset, length, startDataUnitNo, encrypt = true)
+        // VeraCrypt EncryptBuffer applies stages in forward order
+        for (stage in stages) {
+            processSingleStage(stage, buffer, offset, length, startDataUnitNo, encrypt = true)
+        }
     }
 
     @Synchronized
@@ -84,17 +112,21 @@ class XtsEngine(
         require(length >= 0 && length % BLOCK_SIZE == 0) {
             "XTS length ($length) must be a multiple of $BLOCK_SIZE"
         }
-        processBuffer(buffer, offset, length, startDataUnitNo, encrypt = false)
+        // VeraCrypt DecryptBuffer applies stages in reverse order
+        for (i in stages.indices.reversed()) {
+            processSingleStage(stages[i], buffer, offset, length, startDataUnitNo, encrypt = false)
+        }
     }
 
-    private fun processBuffer(
+    private fun processSingleStage(
+        stage: SingleCipherStage,
         buffer: ByteArray,
         offset: Int,
         length: Int,
         startDataUnitNo: Long,
         encrypt: Boolean
     ) {
-        val mainCipher = if (encrypt) encryptCipher else decryptCipher
+        val mainCipher = if (encrypt) stage.encryptCipher else stage.decryptCipher
         val tweak = ByteArray(BLOCK_SIZE)
         val unitBytes = ByteArray(BLOCK_SIZE)
         val workBlock = ByteArray(BLOCK_SIZE)
@@ -106,7 +138,7 @@ class XtsEngine(
 
             while (remainingBlocks > 0) {
                 encodeLittleEndian64(dataUnitNo, unitBytes)
-                tweakCipher.processBlock(unitBytes, 0, tweak, 0)
+                stage.tweakCipher.processBlock(unitBytes, 0, tweak, 0)
 
                 val blocksInThisUnit = minOf(remainingBlocks, BLOCKS_PER_DATA_UNIT)
                 for (b in 0 until blocksInThisUnit) {
@@ -145,10 +177,6 @@ class XtsEngine(
         }
     }
 
-    /**
-     * Multiply 128-bit little-endian polynomial in GF(2^128) by alpha (x),
-     * modulo x^128 + x^7 + x^2 + x + 1 (feedback byte 0x87).
-     */
     private fun multiplyTweakByAlpha(tweak: ByteArray) {
         var carry = 0
         for (i in 0 until BLOCK_SIZE) {
@@ -165,17 +193,9 @@ class XtsEngine(
     override fun close() {
         if (!closed) {
             closed = true
-            SecureBytes.wipe(primaryKey)
-            SecureBytes.wipe(secondaryKey)
-            encryptCipher.reset()
-            decryptCipher.reset()
-            tweakCipher.reset()
+            SecureBytes.wipe(primaryConcatenated)
+            SecureBytes.wipe(secondaryConcatenated)
+            stages.forEach { it.close() }
         }
-    }
-
-    private fun newBlockCipher(type: VeraCryptCipher): BlockCipher = when (type) {
-        VeraCryptCipher.AES_256 -> AESEngine.newInstance()
-        VeraCryptCipher.SERPENT_256 -> SerpentEngine()
-        VeraCryptCipher.TWOFISH_256 -> TwofishEngine()
     }
 }

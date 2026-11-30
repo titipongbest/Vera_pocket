@@ -32,15 +32,19 @@ class VaultGuardService : Service() {
         private const val EXTRA_READ_ONLY = "extra_read_only"
 
         fun start(context: Context, vaultName: String, isReadOnly: Boolean) {
-            val intent = Intent(context, VaultGuardService::class.java).apply {
-                putExtra(EXTRA_VAULT_NAME, vaultName)
-                putExtra(EXTRA_READ_ONLY, isReadOnly)
+            runCatching {
+                val intent = Intent(context, VaultGuardService::class.java).apply {
+                    putExtra(EXTRA_VAULT_NAME, vaultName)
+                    putExtra(EXTRA_READ_ONLY, isReadOnly)
+                }
+                ContextCompat.startForegroundService(context, intent)
             }
-            ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, VaultGuardService::class.java))
+            runCatching {
+                context.stopService(Intent(context, VaultGuardService::class.java))
+            }
         }
     }
 

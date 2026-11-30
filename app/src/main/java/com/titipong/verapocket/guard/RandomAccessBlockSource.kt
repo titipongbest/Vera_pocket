@@ -1,15 +1,21 @@
 package com.titipong.verapocket.guard
 
+import android.content.Context
+import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import com.titipong.verapocket.crypto.SecureBytes
 import java.io.Closeable
 import java.io.EOFException
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.security.MessageDigest
 
 interface RandomAccessBlockSource : Closeable {
     val sourceId: String
@@ -24,11 +30,13 @@ interface RandomAccessBlockSource : Closeable {
 class FileChannelBlockSource(
     private val file: File,
     override val canWrite: Boolean,
-    override val sourceId: String = file.canonicalPath
+    override val sourceId: String = file.canonicalPath,
+    private val deleteAndWipeOnClose: Boolean = false
 ) : RandomAccessBlockSource {
 
     private val raf = RandomAccessFile(file, if (canWrite) "rw" else "r")
     private val channel: FileChannel = raf.channel
+    private var closed = false
 
     override val sizeBytes: Long
         get() = channel.size()
@@ -40,7 +48,7 @@ class FileChannelBlockSource(
         while (buf.hasRemaining()) {
             val read = channel.read(buf, pos)
             if (read < 0) {
-                throw EOFException("Unexpected EOF at offset $pos (file size ${channel.size()})")
+                throw EOFException("อ่านไฟล์เกินขนาดจริงที่ตำแหน่ง $pos (ขนาดไฟล์ ${channel.size()} bytes)")
             }
             pos += read
         }
@@ -48,13 +56,13 @@ class FileChannelBlockSource(
 
     @Synchronized
     override fun writeFully(offset: Long, src: ByteArray, srcOffset: Int, length: Int) {
-        if (!canWrite) throw IOException("Block source is opened read-only")
+        if (!canWrite) throw IOException("ไฟล์ถูกเปิดในโหมดอ่านอย่างเดียว")
         val buf = ByteBuffer.wrap(src, srcOffset, length)
         var pos = offset
         while (buf.hasRemaining()) {
             val written = channel.write(buf, pos)
             if (written <= 0) {
-                throw IOException("Zero bytes written at offset $pos")
+                throw IOException("ไม่สามารถเขียนข้อมูลที่ตำแหน่ง $pos ได้")
             }
             pos += written
         }
@@ -62,84 +70,231 @@ class FileChannelBlockSource(
 
     @Synchronized
     override fun sync() {
-        if (canWrite) {
+        if (canWrite && !closed) {
             channel.force(true)
-            raf.fd.sync()
+            runCatching { raf.fd.sync() }
         }
     }
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         runCatching { if (canWrite) sync() }
-        channel.close()
-        raf.close()
+        runCatching { channel.close() }
+        runCatching { raf.close() }
+        if (deleteAndWipeOnClose && file.exists()) {
+            runCatching { file.delete() }
+        }
     }
 }
 
+/**
+ * Direct POSIX `Os.pread` / `Os.pwrite` block source over [ParcelFileDescriptor].
+ *
+ * Avoids wrapping `pfd.fileDescriptor` in `FileInputStream` / `FileOutputStream`,
+ * preventing Android API 29+ `fdsan` SIGABRT crashes and double-close `EBADF` errors!
+ */
 class ParcelFileDescriptorBlockSource(
     private val pfd: ParcelFileDescriptor,
     override val sourceId: String,
     override val canWrite: Boolean
 ) : RandomAccessBlockSource {
 
-    private val inputStream = FileInputStream(pfd.fileDescriptor)
-    private val outputStream = if (canWrite) FileOutputStream(pfd.fileDescriptor) else null
-    private val readChannel: FileChannel = inputStream.channel
-    private val writeChannel: FileChannel? = outputStream?.channel
+    private var closed = false
 
     override val sizeBytes: Long
         get() {
+            try {
+                val st = Os.fstat(pfd.fileDescriptor)
+                if (st.st_size >= 0L) return st.st_size
+            } catch (_: ErrnoException) {
+            }
             val stat = pfd.statSize
-            return if (stat >= 0L) stat else readChannel.size()
+            if (stat >= 0L) return stat
+            throw IOException("ไม่สามารถอ่านขนาดไฟล์จากผู้ให้บริการจัดเก็บข้อมูลนี้ได้")
         }
 
     @Synchronized
     override fun readFully(offset: Long, dst: ByteArray, dstOffset: Int, length: Int) {
-        val buf = ByteBuffer.wrap(dst, dstOffset, length)
-        var pos = offset
-        while (buf.hasRemaining()) {
-            val read = readChannel.read(buf, pos)
-            if (read < 0) {
-                throw EOFException("Unexpected EOF reading container at $pos")
+        check(!closed) { "แหล่งข้อมูลถูกปิดแล้ว" }
+        var remaining = length
+        var curDst = dstOffset
+        var curOff = offset
+        while (remaining > 0) {
+            val read = try {
+                Os.pread(pfd.fileDescriptor, dst, curDst, remaining, curOff)
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EINTR) continue
+                throw IOException("อ่านข้อมูลคอนเทนเนอร์ล้มเหลวที่ offset $curOff: ${e.message}", e)
             }
-            pos += read
+            if (read <= 0) {
+                throw EOFException("พบจุดสิ้นสุดไฟล์ก่อนกำหนดที่ offset $curOff")
+            }
+            curDst += read
+            curOff += read.toLong()
+            remaining -= read
         }
     }
 
     @Synchronized
     override fun writeFully(offset: Long, src: ByteArray, srcOffset: Int, length: Int) {
-        val wc = writeChannel ?: throw IOException("Container URI was opened in Read-Only mode")
-        val buf = ByteBuffer.wrap(src, srcOffset, length)
-        var pos = offset
-        while (buf.hasRemaining()) {
-            val written = wc.write(buf, pos)
-            if (written <= 0) {
-                throw IOException("Container write stalled at offset $pos (USB/storage disconnected?)")
+        check(!closed) { "แหล่งข้อมูลถูกปิดแล้ว" }
+        if (!canWrite) {
+            throw IOException("คอนเทนเนอร์ถูกเปิดแบบอ่านอย่างเดียว (ไม่มีสิทธิ์เขียน)")
+        }
+        var remaining = length
+        var curSrc = srcOffset
+        var curOff = offset
+        while (remaining > 0) {
+            val written = try {
+                Os.pwrite(pfd.fileDescriptor, src, curSrc, remaining, curOff)
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EINTR) continue
+                throw IOException("เขียนข้อมูลคอนเทนเนอร์ล้มเหลวที่ offset $curOff: ${e.message}", e)
             }
-            pos += written
+            if (written <= 0) {
+                throw IOException("การเขียนข้อมูลหยุดชะงักที่ offset $curOff (อุปกรณ์ USB อาจหลุด)")
+            }
+            curSrc += written
+            curOff += written.toLong()
+            remaining -= written
         }
     }
 
     @Synchronized
     override fun sync() {
-        if (canWrite) {
-            writeChannel?.force(true)
-            pfd.fileDescriptor.sync()
+        if (!canWrite || closed) return
+        try {
+            Os.fsync(pfd.fileDescriptor)
+        } catch (e: ErrnoException) {
+            // Some Android FUSE/SAF providers return EINVAL/ENOSYS/EROFS on fsync even after flushing
+            if (e.errno != OsConstants.EINVAL &&
+                e.errno != OsConstants.ENOSYS &&
+                e.errno != OsConstants.EROFS
+            ) {
+                throw IOException("fsync ล้มเหลว: ${e.message}", e)
+            }
         }
     }
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         runCatching { if (canWrite) sync() }
-        runCatching { writeChannel?.close() }
-        runCatching { readChannel.close() }
-        runCatching { outputStream?.close() }
-        runCatching { inputStream.close() }
-        pfd.close()
+        runCatching { pfd.close() }
     }
 }
 
-/**
- * In-memory block source with optional fault injection hook for testing crash/unplug resilience.
- */
+object AndroidContentBlockSource {
+
+    /**
+     * Opens any `file://` or `content://` URI reliably on Android:
+     * - Uses direct `FileChannelBlockSource` for `file://` URIs.
+     * - Uses `Os.pread` / `Os.pwrite` `ParcelFileDescriptorBlockSource` for seekable SAF files.
+     * - Automatically falls back to staging stream-only / pipe `content://` URIs (e.g. Cloud / Share providers)
+     *   in private `noBackupFilesDir` for Read-Only mounting instead of failing with `ESPIPE`!
+     */
+    fun openExisting(
+        context: Context,
+        uri: Uri,
+        wantWrite: Boolean
+    ): RandomAccessBlockSource {
+        if (uri.scheme == "file") {
+            val path = uri.path ?: throw IOException("พาธไฟล์ไม่ถูกต้อง: $uri")
+            val f = File(path)
+            val writable = wantWrite && f.canWrite()
+            return FileChannelBlockSource(f, canWrite = writable, sourceId = uri.toString())
+        }
+
+        val resolver = context.contentResolver
+        val rwPfd = if (wantWrite) {
+            runCatching { resolver.openFileDescriptor(uri, "rw") }.getOrNull()
+        } else {
+            runCatching { resolver.openFileDescriptor(uri, "rw") }.getOrNull()
+        }
+        val canWrite = rwPfd != null
+        val pfd = rwPfd ?: runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
+
+        if (pfd != null) {
+            val seekable = isSeekableRegularDescriptor(pfd)
+            if (seekable) {
+                return ParcelFileDescriptorBlockSource(
+                    pfd = pfd,
+                    sourceId = uri.toString(),
+                    canWrite = canWrite
+                )
+            }
+            runCatching { pfd.close() }
+        }
+
+        if (wantWrite) {
+            throw IOException(
+                "ผู้ให้บริการไฟล์นี้ไม่รองรับการเขียนแบบสุ่ม (Random-Access) กรุณาเปิดในโหมด Read-Only หรือย้ายไฟล์มาไว้ในความจำเครื่อง"
+            )
+        }
+
+        // Stream-only provider fallback (Read-Only)
+        val stageDir = File(context.noBackupFilesDir, "staged_containers").apply { mkdirs() }
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest(uri.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
+        val stageFile = File(stageDir, "ro_$hash.hc")
+
+        resolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(stageFile).use { output ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val r = input.read(buf)
+                    if (r <= 0) break
+                    output.write(buf, 0, r)
+                }
+                output.flush()
+                SecureBytes.wipe(buf)
+            }
+        } ?: throw IOException("ไม่สามารถเปิดอ่านสตรีมของไฟล์คอนเทนเนอร์นี้ได้")
+
+        return FileChannelBlockSource(
+            file = stageFile,
+            canWrite = false,
+            sourceId = uri.toString(),
+            deleteAndWipeOnClose = true
+        )
+    }
+
+    fun openForCreation(context: Context, uri: Uri): RandomAccessBlockSource {
+        if (uri.scheme == "file") {
+            val f = File(uri.path ?: throw IOException("พาธไฟล์ไม่ถูกต้อง"))
+            f.parentFile?.mkdirs()
+            return FileChannelBlockSource(f, canWrite = true, sourceId = uri.toString())
+        }
+        val pfd = context.contentResolver.openFileDescriptor(uri, "rw")
+            ?: throw IOException("ไม่สามารถเปิดไฟล์ปลายทางแบบเขียน (rw) ได้")
+        return ParcelFileDescriptorBlockSource(
+            pfd = pfd,
+            sourceId = uri.toString(),
+            canWrite = true
+        )
+    }
+
+    private fun isSeekableRegularDescriptor(pfd: ParcelFileDescriptor): Boolean {
+        return try {
+            val st = Os.fstat(pfd.fileDescriptor)
+            if (!OsConstants.S_ISREG(st.st_mode) || st.st_size <= 0L) {
+                false
+            } else {
+                val probe = ByteArray(1)
+                val r = Os.pread(pfd.fileDescriptor, probe, 0, 1, 0L)
+                r == 1
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+}
+
 class InMemoryBlockSource(
     private val data: ByteArray,
     override val sourceId: String = "memory://vault.hc",

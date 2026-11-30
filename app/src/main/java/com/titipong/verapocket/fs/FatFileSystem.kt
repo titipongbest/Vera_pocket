@@ -11,38 +11,18 @@ import java.util.Locale
 enum class FatType {
     FAT12,
     FAT16,
-    FAT32
-}
+    FAT32;
 
-data class VaultFileEntry(
-    val name: String,
-    val path: String,
-    val isDirectory: Boolean,
-    val sizeBytes: Long,
-    val lastModifiedEpochMs: Long,
-    val firstCluster: Long
-)
-
-data class FatHealthReport(
-    val fatType: FatType,
-    val volumeLabel: String,
-    val totalCapacityBytes: Long,
-    val freeSpaceBytes: Long,
-    val clusterSizeBytes: Int,
-    val totalClusters: Long,
-    val fatMirrorsMatch: Boolean,
-    val crossLinkedClusters: Int,
-    val invalidChainEntries: Int,
-    val totalFiles: Int,
-    val totalDirectories: Int
-) {
-    val isHealthy: Boolean
-        get() = fatMirrorsMatch && crossLinkedClusters == 0 && invalidChainEntries == 0
+    fun toKind(): FileSystemKind = when (this) {
+        FAT12 -> FileSystemKind.FAT12
+        FAT16 -> FileSystemKind.FAT16
+        FAT32 -> FileSystemKind.FAT32
+    }
 }
 
 /**
  * Pure Kotlin User-space FAT12 / FAT16 / FAT32 File System with VFAT UTF-16LE Long Filenames (Thai/Unicode),
- * dual-FAT mirror synchronization, cluster-graph integrity scanner, and atomic journaled writes.
+ * dual-FAT mirror synchronization, cluster-graph integrity scanner, and VeraCrypt `Fat.c`-accurate formatter.
  */
 class FatFileSystem private constructor(
     private val volume: GuardedVeraCryptVolume,
@@ -57,48 +37,29 @@ class FatFileSystem private constructor(
     private val fatSizeLogicalSectors: Long,
     private val rootCluster32: Long,
     private val fsInfoLogicalSector: Int,
-    val volumeLabel: String
-) {
+    override val volumeLabel: String
+) : VaultFileSystem {
+
+    override val fsKind: FileSystemKind
+        get() = fatType.toKind()
 
     companion object {
-        private const val ATTR_READ_ONLY = 0x01
-        private const val ATTR_HIDDEN = 0x02
-        private const val ATTR_SYSTEM = 0x04
         private const val ATTR_VOLUME_ID = 0x08
         private const val ATTR_DIRECTORY = 0x10
         private const val ATTR_ARCHIVE = 0x20
         private const val ATTR_LONG_NAME = 0x0F
 
         fun mount(volume: GuardedVeraCryptVolume): FatFileSystem {
-            var partOffset512 = 0L
-            var bootSector = volume.readPlainSector(0L)
+            val fs = VaultFileSystem.mount(volume)
+            return fs as? FatFileSystem
+                ?: throw IOException("โวลุ่มนี้ไม่ใช่ FAT12/16/32 (พบ ${fs.fsKind.label})")
+        }
 
-            if (!looksLikeFatBootSector(bootSector)) {
-                // Check MBR partition table entry #1..#4
-                val mbrSigOk = (bootSector[510].toInt() and 0xFF) == 0x55 &&
-                    (bootSector[511].toInt() and 0xFF) == 0xAA
-                if (mbrSigOk) {
-                    for (slot in 0 until 4) {
-                        val entryOff = 446 + slot * 16
-                        val partType = bootSector[entryOff + 4].toInt() and 0xFF
-                        val lbaStart = ByteBuffer.wrap(bootSector, entryOff + 8, 4)
-                            .order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
-                        if (partType != 0 && lbaStart > 0 && lbaStart < volume.totalSectorCount) {
-                            val candidate = volume.readPlainSector(lbaStart)
-                            if (looksLikeFatBootSector(candidate)) {
-                                partOffset512 = lbaStart
-                                bootSector = candidate
-                                break
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!looksLikeFatBootSector(bootSector)) {
-                throw IOException("ไม่พบระบบไฟล์ FAT12/FAT16/FAT32 ที่ถูกต้องในคอนเทนเนอร์นี้")
-            }
-
+        fun mountAt(
+            volume: GuardedVeraCryptVolume,
+            partOffset512: Long,
+            bootSector: ByteArray
+        ): FatFileSystem {
             val bb = ByteBuffer.wrap(bootSector).order(ByteOrder.LITTLE_ENDIAN)
             val bytesPerSec = bb.getShort(11).toInt() and 0xFFFF
             val secPerClus = bootSector[13].toInt() and 0xFF
@@ -125,6 +86,7 @@ class FatFileSystem private constructor(
 
             val countOfClusters = dataSecs / secPerClus
             val type = when {
+                fatSz16 == 0 && rootEntries == 0 -> FatType.FAT32
                 countOfClusters < 4085L -> FatType.FAT12
                 countOfClusters < 65525L -> FatType.FAT16
                 else -> FatType.FAT32
@@ -161,7 +123,7 @@ class FatFileSystem private constructor(
             )
         }
 
-        private fun looksLikeFatBootSector(sec: ByteArray): Boolean {
+        fun looksLikeFatBootSector(sec: ByteArray): Boolean {
             if (sec.size < 512) return false
             if ((sec[510].toInt() and 0xFF) != 0x55 || (sec[511].toInt() and 0xFF) != 0xAA) {
                 return false
@@ -171,14 +133,14 @@ class FatFileSystem private constructor(
             val bps = ByteBuffer.wrap(sec).order(ByteOrder.LITTLE_ENDIAN).getShort(11).toInt() and 0xFFFF
             if (bps !in listOf(512, 1024, 2048, 4096)) return false
             val spc = sec[13].toInt() and 0xFF
-            if (spc == 0 || (spc and (spc - 1)) != 0) return false
+            if (spc == 0 || (spc and (spc - 1)) != 0 || spc > 128) return false
             val fats = sec[16].toInt() and 0xFF
             return fats in 1..2
         }
 
         /**
-         * Formats a clean superfloppy FAT12/FAT16/FAT32 filesystem into 512-byte sectors.
-         * Invokes [writeSector] only on metadata sectors (assuming data area is pre-zeroed).
+         * Formats a clean superfloppy FAT12/FAT16/FAT32 filesystem matching VeraCrypt `src/Common/Fat.c` (`GetFatParams`).
+         * Guarantees exact agreement between formatted `fatType` and cluster-count rules across ALL volume sizes!
          */
         fun formatNewFileSystem(
             dataSizeBytes: Long,
@@ -188,43 +150,55 @@ class FatFileSystem private constructor(
             val totalSectors = dataSizeBytes / 512L
             require(totalSectors >= 256L) { "Data area too small for FAT filesystem" }
 
-            // Select FAT16 vs FAT32 and optimal cluster size cleanly avoiding boundary traps
-            val isFat32 = dataSizeBytes >= 64L * 1024L * 1024L // >= 64 MiB uses FAT32
-            val sectorsPerCluster = when {
-                dataSizeBytes < 8L * 1024L * 1024L -> 2      // 1 KiB clusters
-                dataSizeBytes < 64L * 1024L * 1024L -> 4     // 2 KiB clusters (FAT16)
-                dataSizeBytes < 512L * 1024L * 1024L -> 8    // 4 KiB clusters (FAT32)
-                dataSizeBytes < 2048L * 1024L * 1024L -> 16  // 8 KiB clusters
-                else -> 32                                   // 16 KiB clusters
+            // Match VeraCrypt GetFatParams cluster sizing
+            val clusterBytes = when {
+                dataSizeBytes >= 16L * 1024L * 1024L * 1024L -> 8192
+                dataSizeBytes >= 512L * 1024L * 1024L -> 4096
+                dataSizeBytes >= 256L * 1024L * 1024L -> 2048
+                dataSizeBytes >= 1L * 1024L * 1024L -> 1024
+                else -> 512
             }
-
+            val sectorsPerCluster = (clusterBytes / 512).coerceIn(1, 128)
             val numFats = 2
-            val reservedSectors = if (isFat32) 32 else 4
-            val rootEntries = if (isFat32) 0 else 512
-            val rootDirSectors = (rootEntries * 32) / 512
 
-            // Estimate cluster count to size FAT tables accurately
-            val usablePreFat = totalSectors - reservedSectors - rootDirSectors
-            val approxClusters = usablePreFat / sectorsPerCluster
-            val actualFatType = when {
-                isFat32 -> FatType.FAT32
-                approxClusters < 4085L -> FatType.FAT12
-                else -> FatType.FAT16
+            // Step 1: Try FAT12
+            var actualFatType = FatType.FAT12
+            var reservedSectors = 2
+            var rootEntries = 512
+            var rootDirSectors = (rootEntries * 32) / 512
+            var fatSecsPool = totalSectors - rootDirSectors - reservedSectors
+            var clusterCount = fatSecsPool / sectorsPerCluster
+            var fatLength = (((clusterCount * 3L + 1L) ushr 1) + 511L) / 512L
+
+            // Step 2: Upgrade to FAT16 if >= 4085 clusters
+            if (clusterCount >= 4085L) {
+                actualFatType = FatType.FAT16
+                reservedSectors = 2
+                fatSecsPool = totalSectors - rootDirSectors - reservedSectors
+                clusterCount = fatSecsPool / sectorsPerCluster
+                fatLength = ((clusterCount + 2L) * 2L + 511L) / 512L
             }
 
-            val fatBytesNeeded = when (actualFatType) {
-                FatType.FAT12 -> ((approxClusters + 2) * 3 + 1) / 2
-                FatType.FAT16 -> (approxClusters + 2) * 2
-                FatType.FAT32 -> (approxClusters + 2) * 4
+            // Step 3: Upgrade to FAT32 if >= 65525 clusters
+            if (clusterCount >= 65525L) {
+                actualFatType = FatType.FAT32
+                rootEntries = 0
+                rootDirSectors = 0
+                reservedSectors = 31
+                do {
+                    reservedSectors++
+                    fatSecsPool = totalSectors - reservedSectors
+                    clusterCount = fatSecsPool / sectorsPerCluster
+                    fatLength = ((clusterCount + 2L) * 4L + 511L) / 512L
+                } while (((reservedSectors + fatLength * numFats) * 512L) % 4096L != 0L)
             }
-            val fatSectors = ((fatBytesNeeded + 511L) / 512L).coerceAtLeast(1L)
 
             val boot = ByteArray(512)
             val bb = ByteBuffer.wrap(boot).order(ByteOrder.LITTLE_ENDIAN)
             boot[0] = 0xEB.toByte()
             boot[1] = if (actualFatType == FatType.FAT32) 0x58.toByte() else 0x3C.toByte()
             boot[2] = 0x90.toByte()
-            "MSWIN4.1".toByteArray(Charsets.US_ASCII).copyInto(boot, 3)
+            "MSDOS5.0".toByteArray(Charsets.US_ASCII).copyInto(boot, 3)
 
             bb.putShort(11, 512.toShort())
             boot[13] = sectorsPerCluster.toByte()
@@ -240,11 +214,11 @@ class FatFileSystem private constructor(
                 bb.putInt(32, totalSectors.toInt())
             }
 
-            boot[21] = 0xF8.toByte() // Fixed media descriptor
+            boot[21] = 0xF8.toByte()
             if (actualFatType == FatType.FAT32) {
                 bb.putShort(22, 0)
             } else {
-                bb.putShort(22, fatSectors.toInt().toShort())
+                bb.putShort(22, fatLength.toInt().toShort())
             }
             bb.putShort(24, 63.toShort())
             bb.putShort(26, 255.toShort())
@@ -257,12 +231,12 @@ class FatFileSystem private constructor(
 
             val serial = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
             if (actualFatType == FatType.FAT32) {
-                bb.putInt(36, fatSectors.toInt())
+                bb.putInt(36, fatLength.toInt())
                 bb.putShort(40, 0)
                 bb.putShort(42, 0)
-                bb.putInt(44, 2) // Root directory starts at cluster 2
-                bb.putShort(48, 1) // FSInfo at sector 1
-                bb.putShort(50, 6) // Backup boot sector at sector 6
+                bb.putInt(44, 2)
+                bb.putShort(48, 1)
+                bb.putShort(50, 6)
                 boot[64] = 0x80.toByte()
                 boot[66] = 0x29.toByte()
                 bb.putInt(67, serial)
@@ -286,7 +260,7 @@ class FatFileSystem private constructor(
                 val fsBuf = ByteBuffer.wrap(fsInfo).order(ByteOrder.LITTLE_ENDIAN)
                 fsBuf.putInt(0, 0x41615252)
                 fsBuf.putInt(484, 0x61417272)
-                val dataSectors = totalSectors - reservedSectors - (numFats * fatSectors)
+                val dataSectors = totalSectors - reservedSectors - (numFats * fatLength)
                 val freeClusters = (dataSectors / sectorsPerCluster) - 1L
                 fsBuf.putInt(488, freeClusters.toInt())
                 fsBuf.putInt(492, 3)
@@ -297,7 +271,6 @@ class FatFileSystem private constructor(
                 writeSector(7L, fsInfo)
             }
 
-            // Initialize first sector of FAT1 and FAT2
             val fatSector0 = ByteArray(512)
             val fatBuf = ByteBuffer.wrap(fatSector0).order(ByteOrder.LITTLE_ENDIAN)
             when (actualFatType) {
@@ -313,12 +286,12 @@ class FatFileSystem private constructor(
                 FatType.FAT32 -> {
                     fatBuf.putInt(0, 0x0FFFFFF8)
                     fatBuf.putInt(4, 0x0FFFFFFF)
-                    fatBuf.putInt(8, 0x0FFFFFFF) // Cluster 2 = Root directory EOC
+                    fatBuf.putInt(8, 0x0FFFFFFF)
                 }
             }
             writeSector(reservedSectors.toLong(), fatSector0)
             if (numFats >= 2) {
-                writeSector(reservedSectors.toLong() + fatSectors, fatSector0)
+                writeSector(reservedSectors.toLong() + fatLength, fatSector0)
             }
         }
     }
@@ -332,10 +305,8 @@ class FatFileSystem private constructor(
         (totalLogicalSectors - firstDataLogicalSector) / logicalSectorsPerCluster
     val clusterSizeBytes: Int = bytesPerLogicalSector * logicalSectorsPerCluster
 
-    // ---- Public File Operations ----
-
     @Synchronized
-    fun listDirectory(path: String): List<VaultFileEntry> {
+    override fun listDirectory(path: String): List<VaultFileEntry> {
         val normPath = normalizePath(path)
         val dirRef = resolveDirectoryRef(normPath)
         val rawDir = readDirectoryBytes(dirRef)
@@ -344,7 +315,7 @@ class FatFileSystem private constructor(
     }
 
     @Synchronized
-    fun readFile(path: String): ByteArray {
+    override fun readFile(path: String): ByteArray {
         val normPath = normalizePath(path)
         val (_, entry) = locateEntry(normPath)
             ?: throw IOException("ไม่พบไฟล์: $normPath")
@@ -372,7 +343,7 @@ class FatFileSystem private constructor(
     }
 
     @Synchronized
-    fun writeFile(path: String, content: ByteArray) {
+    override fun writeFile(path: String, content: ByteArray) {
         val normPath = normalizePath(path)
         require(normPath != "/") { "ไม่สามารถเขียนทับ Root directory ได้" }
         val parentPath = parentPathOf(normPath)
@@ -386,12 +357,10 @@ class FatFileSystem private constructor(
                 throw IOException("มีโฟลเดอร์ชื่อ '$fileName' อยู่แล้ว")
             }
 
-            // Free old clusters if overwriting an existing file
             if (existing != null && existing.entry.firstCluster >= 2L) {
                 freeClusterChain(writer, existing.entry.firstCluster)
             }
 
-            // Allocate & write data clusters FIRST (SectorWritePriority.DATA_CLUSTER)
             val neededClusters = if (content.isEmpty()) {
                 0
             } else {
@@ -417,7 +386,6 @@ class FatFileSystem private constructor(
             val firstCluster = allocated.firstOrNull() ?: 0L
             val nowMs = System.currentTimeMillis()
 
-            // Remove old directory slots if overwriting, then insert updated slots
             var dirBytes = readDirectoryBytes(parentRef)
             if (existing != null) {
                 markDirectorySlotsDeleted(dirBytes, existing.startSlot, existing.slotCount)
@@ -437,7 +405,7 @@ class FatFileSystem private constructor(
     }
 
     @Synchronized
-    fun createDirectory(path: String) {
+    override fun createDirectory(path: String) {
         val normPath = normalizePath(path)
         require(normPath != "/") { "Root directory มีอยู่แล้ว" }
         val parentPath = parentPathOf(normPath)
@@ -495,7 +463,7 @@ class FatFileSystem private constructor(
     }
 
     @Synchronized
-    fun delete(path: String) {
+    override fun delete(path: String) {
         val normPath = normalizePath(path)
         require(normPath != "/") { "ไม่สามารถลบ Root directory ได้" }
         val parentPath = parentPathOf(normPath)
@@ -523,11 +491,8 @@ class FatFileSystem private constructor(
         }
     }
 
-    /**
-     * Scans FAT1 vs FAT2 mirror consistency, free cluster count, cross-linked clusters, and broken chains.
-     */
     @Synchronized
-    fun inspectIntegrity(): FatHealthReport {
+    override fun inspectIntegrity(): FatHealthReport {
         val fat1Bytes = readFatTableBytes(0)
         val fatMirrorsMatch = if (numFats >= 2) {
             val fat2Bytes = readFatTableBytes(1)
@@ -560,7 +525,7 @@ class FatFileSystem private constructor(
                     break
                 }
                 if (!localVisited.add(cur)) {
-                    invalidEntries++ // Cycle detected
+                    invalidEntries++
                     break
                 }
                 if (!claimedClusters.add(cur)) {
@@ -614,7 +579,7 @@ class FatFileSystem private constructor(
         walkDir(rootRef, "/")
 
         return FatHealthReport(
-            fatType = fatType,
+            fsKind = fatType.toKind(),
             volumeLabel = volumeLabel,
             totalCapacityBytes = totalClusters * clusterSizeBytes,
             freeSpaceBytes = freeClusters * clusterSizeBytes,
@@ -628,11 +593,8 @@ class FatFileSystem private constructor(
         )
     }
 
-    /**
-     * Synchronizes FAT2 mirror table from FAT1 inside an atomic journaled transaction.
-     */
     @Synchronized
-    fun syncFatMirrors() {
+    override fun syncFatMirrors() {
         if (numFats < 2) return
         volume.executeAtomicWrite("SyncFatMirror") { writer ->
             val fat1Start512 = partitionStartSector512 + (reservedLogicalSectors * subSectorsPerLogical)
@@ -644,8 +606,6 @@ class FatFileSystem private constructor(
             }
         }
     }
-
-    // ---- Internal FAT & Directory Machinery ----
 
     private sealed class DirectoryRef {
         data object FixedRoot : DirectoryRef()
@@ -756,11 +716,12 @@ class FatFileSystem private constructor(
         val lfnParts = ArrayList<String>()
         var lfnExpectedChecksum = -1
         var lfnStartSlot = -1
+        val bb = ByteBuffer.wrap(rawDir).order(ByteOrder.LITTLE_ENDIAN)
 
         for (slot in 0 until totalSlots) {
             val off = slot * 32
             val firstByte = rawDir[off].toInt() and 0xFF
-            if (firstByte == 0x00) break // End of directory
+            if (firstByte == 0x00) break
             if (firstByte == 0xE5) {
                 lfnParts.clear()
                 lfnExpectedChecksum = -1
@@ -816,7 +777,6 @@ class FatFileSystem private constructor(
 
             if (finalName == "." || finalName == "..") continue
 
-            val bb = ByteBuffer.wrap(rawDir).order(ByteOrder.LITTLE_ENDIAN)
             val hiClus = if (fatType == FatType.FAT32) {
                 bb.getShort(off + 20).toLong() and 0xFFFFL
             } else {
@@ -917,10 +877,7 @@ class FatFileSystem private constructor(
             if (first == 0x00 || first == 0xE5) {
                 if (runStart < 0) runStart = slot
                 runLen++
-                if (runLen >= neededSlots) {
-                    // Ensure trailing 0x00 end-of-directory marker remains intact if touching 0x00
-                    return runStart
-                }
+                if (runLen >= neededSlots) return runStart
             } else {
                 runStart = -1
                 runLen = 0
@@ -955,8 +912,6 @@ class FatFileSystem private constructor(
         bb.putShort(slotOffset + 26, (firstCluster and 0xFFFFL).toInt().toShort())
         bb.putInt(slotOffset + 28, sizeBytes.toInt())
     }
-
-    // ---- Cluster & FAT Table Read/Write ----
 
     private fun clusterToFirstSector512(cluster: Long): Long {
         require(cluster in 2L until (totalClusters + 2L)) { "Invalid cluster number: $cluster" }
@@ -1058,11 +1013,11 @@ class FatFileSystem private constructor(
         }
         FatType.FAT16 -> {
             val off = (cluster * 2L).toInt()
-            (ByteBuffer.wrap(fatBytes, off, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF).toLong()
+            (ByteBuffer.wrap(fatBytes).order(ByteOrder.LITTLE_ENDIAN).getShort(off).toInt() and 0xFFFF).toLong()
         }
         FatType.FAT32 -> {
             val off = (cluster * 4L).toInt()
-            ByteBuffer.wrap(fatBytes, off, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0x0FFFFFFFL
+            ByteBuffer.wrap(fatBytes).order(ByteOrder.LITTLE_ENDIAN).getInt(off).toLong() and 0x0FFFFFFFL
         }
     }
 
@@ -1086,20 +1041,17 @@ class FatFileSystem private constructor(
                 val byteOff = cluster * 2L
                 val sec = volume.readPlainSector(fat0Start512 + (byteOff / 512L))
                 val inSec = (byteOff % 512L).toInt()
-                (ByteBuffer.wrap(sec, inSec, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF).toLong()
+                (ByteBuffer.wrap(sec).order(ByteOrder.LITTLE_ENDIAN).getShort(inSec).toInt() and 0xFFFF).toLong()
             }
             FatType.FAT32 -> {
                 val byteOff = cluster * 4L
                 val sec = volume.readPlainSector(fat0Start512 + (byteOff / 512L))
                 val inSec = (byteOff % 512L).toInt()
-                ByteBuffer.wrap(sec, inSec, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0x0FFFFFFFL
+                ByteBuffer.wrap(sec).order(ByteOrder.LITTLE_ENDIAN).getInt(inSec).toLong() and 0x0FFFFFFFL
             }
         }
     }
 
-    /**
-     * Updates BOTH FAT2 (Mirror) and FAT1 (Primary) atomically inside the active staged transaction.
-     */
     private fun setFatEntry(
         writer: GuardedVeraCryptVolume.StagedVolumeWriter,
         cluster: Long,
@@ -1152,8 +1104,8 @@ class FatFileSystem private constructor(
                     val secIdx = fatStart512 + (byteOff / 512L)
                     val inSec = (byteOff % 512L).toInt()
                     val sec = writer.readSector(secIdx)
-                    ByteBuffer.wrap(sec, inSec, 2).order(ByteOrder.LITTLE_ENDIAN)
-                        .putShort((value and 0xFFFFL).toInt().toShort())
+                    ByteBuffer.wrap(sec).order(ByteOrder.LITTLE_ENDIAN)
+                        .putShort(inSec, (value and 0xFFFFL).toInt().toShort())
                     writer.writeSector(secIdx, sec, priority)
                 }
                 FatType.FAT32 -> {
@@ -1161,8 +1113,8 @@ class FatFileSystem private constructor(
                     val secIdx = fatStart512 + (byteOff / 512L)
                     val inSec = (byteOff % 512L).toInt()
                     val sec = writer.readSector(secIdx)
-                    val bb = ByteBuffer.wrap(sec, inSec, 4).order(ByteOrder.LITTLE_ENDIAN)
-                    val oldTop4 = bb.getInt(inSec) and -0x10000000 // Preserve top 4 reserved bits
+                    val bb = ByteBuffer.wrap(sec).order(ByteOrder.LITTLE_ENDIAN)
+                    val oldTop4 = bb.getInt(inSec) and -0x10000000
                     val combined = oldTop4 or (value.toInt() and 0x0FFFFFFF)
                     bb.putInt(inSec, combined)
                     writer.writeSector(secIdx, sec, priority)
@@ -1188,8 +1140,6 @@ class FatFileSystem private constructor(
         FatType.FAT16 -> entry == 0xFFF7L
         FatType.FAT32 -> entry == 0x0FFFFFF7L
     }
-
-    // ---- VFAT Long Filename & Short Name Helpers ----
 
     private fun decodeLfnPart(buf: ByteArray, off: Int): String {
         val chars = CharArray(13)

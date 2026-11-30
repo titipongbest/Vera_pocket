@@ -2,7 +2,7 @@ package com.titipong.verapocket.service
 
 import android.content.Context
 import android.net.Uri
-import com.titipong.verapocket.fs.FatFileSystem
+import com.titipong.verapocket.fs.VaultFileSystem
 import com.titipong.verapocket.guard.GuardedVeraCryptVolume
 import com.titipong.verapocket.guard.PendingJournalInfo
 import com.titipong.verapocket.guard.WriteAheadJournal
@@ -17,7 +17,7 @@ data class ActiveVaultSession(
     val uri: Uri,
     val displayName: String,
     val volume: GuardedVeraCryptVolume,
-    val fileSystem: FatFileSystem,
+    val fileSystem: VaultFileSystem,
     val unlockedAtEpochMs: Long = System.currentTimeMillis()
 )
 

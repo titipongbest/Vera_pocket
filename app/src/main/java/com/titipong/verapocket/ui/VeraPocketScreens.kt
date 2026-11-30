@@ -486,16 +486,18 @@ private fun UnlockContainerDialog(
         protectHiddenPassword: CharArray?
     ) -> Unit
 ) {
-    var password by remember { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
-    var readOnlyShield by remember { mutableStateOf(true) }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var pimText by remember { mutableStateOf("") }
-    var selectedHash by remember { mutableStateOf<VeraCryptHash?>(VeraCryptHash.SHA_512) }
-    var selectedCipher by remember { mutableStateOf<VeraCryptCipher?>(VeraCryptCipher.AES_256) }
-    var forceBackupHeader by remember { mutableStateOf(false) }
-    var openHidden by remember { mutableStateOf(false) }
-    var protectHiddenPw by remember { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var readOnlyShield by rememberSaveable { mutableStateOf(true) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var pimText by rememberSaveable { mutableStateOf("") }
+    var selectedHashName by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCipherName by rememberSaveable { mutableStateOf<String?>(null) }
+    val selectedHash = selectedHashName?.let { runCatching { VeraCryptHash.valueOf(it) }.getOrNull() }
+    val selectedCipher = selectedCipherName?.let { runCatching { VeraCryptCipher.valueOf(it) }.getOrNull() }
+    var forceBackupHeader by rememberSaveable { mutableStateOf(false) }
+    var openHidden by rememberSaveable { mutableStateOf(false) }
+    var protectHiddenPw by rememberSaveable { mutableStateOf("") }
     val keyfileUris = remember { mutableStateListOf<Uri>() }
 
     val keyfilePicker = rememberLauncherForActivityResult(
@@ -591,33 +593,33 @@ private fun UnlockContainerDialog(
 
                 AnimatedVisibility(visible = showAdvanced) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("PRF Hash (ระบุเพื่อให้ปลดล็อกไวขึ้น):", style = MaterialTheme.typography.labelMedium)
+                        Text("PRF / KDF (Auto = ตรวจสอบอัตโนมัติทุกตัว):", style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(
                                 selected = selectedHash == null,
-                                onClick = { selectedHash = null },
+                                onClick = { selectedHashName = null },
                                 label = { Text("Auto") }
                             )
                             VeraCryptHash.entries.forEach { h ->
                                 FilterChip(
                                     selected = selectedHash == h,
-                                    onClick = { selectedHash = h },
+                                    onClick = { selectedHashName = h.name },
                                     label = { Text(h.displayName) }
                                 )
                             }
                         }
 
-                        Text("Cipher Algorithm:", style = MaterialTheme.typography.labelMedium)
+                        Text("Cipher Algorithm (Auto = ตรวจทั้งเดี่ยวและ Cascade):", style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(
                                 selected = selectedCipher == null,
-                                onClick = { selectedCipher = null },
+                                onClick = { selectedCipherName = null },
                                 label = { Text("Auto") }
                             )
                             VeraCryptCipher.entries.forEach { c ->
                                 FilterChip(
                                     selected = selectedCipher == c,
-                                    onClick = { selectedCipher = c },
+                                    onClick = { selectedCipherName = c.name },
                                     label = { Text(c.displayName) }
                                 )
                             }
@@ -732,14 +734,16 @@ private fun CreateContainerDialog(
         label: String
     ) -> Unit
 ) {
-    var fileName by remember { mutableStateOf("my_vault.hc") }
-    var sizeMb by remember { mutableIntStateOf(16) }
-    var cipher by remember { mutableStateOf(VeraCryptCipher.AES_256) }
-    var hash by remember { mutableStateOf(VeraCryptHash.SHA_512) }
-    var pimText by remember { mutableStateOf("") }
-    var volumeLabel by remember { mutableStateOf("VERAPOCKET") }
-    var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
+    var fileName by rememberSaveable { mutableStateOf("my_vault.hc") }
+    var sizeMb by rememberSaveable { mutableIntStateOf(16) }
+    var cipherName by rememberSaveable { mutableStateOf(VeraCryptCipher.AES_256.name) }
+    var hashName by rememberSaveable { mutableStateOf(VeraCryptHash.SHA_512.name) }
+    val cipher = VeraCryptCipher.valueOf(cipherName)
+    val hash = VeraCryptHash.valueOf(hashName)
+    var pimText by rememberSaveable { mutableStateOf("") }
+    var volumeLabel by rememberSaveable { mutableStateOf("VERAPOCKET") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var confirmPassword by rememberSaveable { mutableStateOf("") }
 
     val saveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -793,10 +797,10 @@ private fun CreateContainerDialog(
 
                 Text("อัลกอริทึมเข้ารหัส (XTS Mode):", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    VeraCryptCipher.entries.forEach { c ->
+                    VeraCryptCipher.singleCiphers.forEach { c ->
                         FilterChip(
                             selected = cipher == c,
-                            onClick = { cipher = c },
+                            onClick = { cipherName = c.name },
                             label = { Text(c.displayName) }
                         )
                     }
@@ -804,10 +808,10 @@ private fun CreateContainerDialog(
 
                 Text("อัลกอริทึม Hash (PBKDF2):", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    VeraCryptHash.entries.forEach { h ->
+                    VeraCryptHash.pbkdf2Hashes.forEach { h ->
                         FilterChip(
                             selected = hash == h,
-                            onClick = { hash = h },
+                            onClick = { hashName = h.name },
                             label = { Text(h.displayName) }
                         )
                     }
@@ -1342,7 +1346,7 @@ private fun HealthInspectorDialog(
                     detail = if (shield.embeddedBackupHeaderValid) "พร้อมใช้งาน" else "ไม่สมบูรณ์"
                 )
                 HealthRow(
-                    label = "ตารางคู่ขนาน FAT1 == FAT2 (${report.fatType})",
+                    label = "โครงสร้างสำรองระบบไฟล์ (${report.fsKind.label})",
                     ok = report.fatMirrorsMatch,
                     detail = if (report.fatMirrorsMatch) "ซิงก์ตรงกัน 100%" else "ตารางหลักและสำรองไม่ตรงกัน"
                 )

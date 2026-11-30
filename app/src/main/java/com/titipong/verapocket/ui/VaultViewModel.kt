@@ -12,11 +12,11 @@ import androidx.lifecycle.viewModelScope
 import com.titipong.verapocket.crypto.SecureBytes
 import com.titipong.verapocket.crypto.VeraCryptCipher
 import com.titipong.verapocket.crypto.VeraCryptHash
-import com.titipong.verapocket.fs.FatFileSystem
 import com.titipong.verapocket.fs.FatHealthReport
 import com.titipong.verapocket.fs.VaultFileEntry
+import com.titipong.verapocket.fs.VaultFileSystem
+import com.titipong.verapocket.guard.AndroidContentBlockSource
 import com.titipong.verapocket.guard.GuardedVeraCryptVolume
-import com.titipong.verapocket.guard.ParcelFileDescriptorBlockSource
 import com.titipong.verapocket.guard.VolumeShieldStatus
 import com.titipong.verapocket.guard.WriteAheadJournal
 import com.titipong.verapocket.provider.VeraPocketDocumentsProvider
@@ -167,9 +167,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val ctx = getApplication<Application>()
-                    val pfd = ctx.contentResolver.openFileDescriptor(uri, "rw")
-                        ?: throw IOException("ไม่สามารถเปิดไฟล์แบบเขียนเพื่อ Rollback ได้ กรุณาเลือกไฟล์ผ่านปุ่มเปิดไฟล์อีกครั้ง")
-                    ParcelFileDescriptorBlockSource(pfd, uri.toString(), canWrite = true).use { source ->
+                    AndroidContentBlockSource.openExisting(ctx, uri, wantWrite = true).use { source ->
+                        if (!source.canWrite) {
+                            throw IOException("ไม่สามารถเปิดไฟล์แบบเขียนเพื่อ Rollback ได้ กรุณาเลือกไฟล์ผ่านปุ่มเปิดไฟล์อีกครั้ง")
+                        }
                         WriteAheadJournal.rollback(pending.journalFile, source)
                     }
                 }
@@ -205,28 +206,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         protectHiddenPasswordChars: CharArray?
     ) {
         viewModelScope.launch {
-            setBusy(true, "กำลังถอดรหัส VeraCrypt Header (PBKDF2-XTS)...")
+            setBusy(true, "กำลังถอดรหัส VeraCrypt Header...")
             val ctx = getApplication<Application>()
             val displayName = resolveDisplayName(uri)
 
             runCatching {
                 withContext(Dispatchers.IO) {
                     val resolver = ctx.contentResolver
-                    // Try opening rw if possible so user can toggle Safe Write or repair header later,
-                    // falling back cleanly to read-only if provider only grants read permission.
-                    val rwPfd = if (!readOnlyShield) {
-                        resolver.openFileDescriptor(uri, "rw")
-                    } else {
-                        runCatching { resolver.openFileDescriptor(uri, "rw") }.getOrNull()
-                    }
-                    val canWrite = rwPfd != null
-                    val finalPfd = rwPfd ?: resolver.openFileDescriptor(uri, "r")
-                        ?: throw IOException("ไม่สามารถเข้าถึงไฟล์คอนเทนเนอร์นี้ได้")
-
-                    val source = ParcelFileDescriptorBlockSource(
-                        pfd = finalPfd,
-                        sourceId = uri.toString(),
-                        canWrite = canWrite
+                    val source = AndroidContentBlockSource.openExisting(
+                        context = ctx,
+                        uri = uri,
+                        wantWrite = !readOnlyShield
                     )
 
                     try {
@@ -245,14 +235,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             keyfiles = keyfileProviders,
                             preferredHash = preferredHash,
                             preferredCipher = preferredCipher,
-                            readOnlyShield = readOnlyShield || !canWrite,
+                            readOnlyShield = readOnlyShield || !source.canWrite,
                             forceUseBackupHeader = forceBackupHeader,
                             openHiddenVolume = openHiddenVolume,
                             protectHiddenPassword = protectHiddenPasswordChars
                         )
 
                         try {
-                            val fs = FatFileSystem.mount(volume)
+                            val fs = VaultFileSystem.mount(volume)
                             ActiveVaultSession(
                                 uri = uri,
                                 displayName = displayName,
@@ -325,13 +315,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val pfd = ctx.contentResolver.openFileDescriptor(targetUri, "rw")
-                        ?: throw IOException("ไม่สามารถเปิดไฟล์ปลายทางสำหรับเขียนได้")
-                    ParcelFileDescriptorBlockSource(
-                        pfd = pfd,
-                        sourceId = targetUri.toString(),
-                        canWrite = true
-                    ).use { source ->
+                    require(passwordChars.isNotEmpty()) { "กรุณากำหนดรหัสผ่านคอนเทนเนอร์" }
+                    AndroidContentBlockSource.openForCreation(ctx, targetUri).use { source ->
                         GuardedVeraCryptVolume.createContainer(
                             blockSource = source,
                             totalContainerBytes = totalBytes,
