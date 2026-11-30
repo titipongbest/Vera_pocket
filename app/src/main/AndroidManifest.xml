@@ -61,6 +61,12 @@
             </intent-filter>
         </provider>
 
+        <provider
+            android:name=".provider.VaultExternalFileProvider"
+            android:authorities="com.titipong.verapocket.external"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
     </application>
 
 </manifest>

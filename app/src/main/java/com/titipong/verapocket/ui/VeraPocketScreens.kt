@@ -1,11 +1,14 @@
 package com.titipong.verapocket.ui
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,11 +28,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -46,6 +52,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
@@ -86,12 +93,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -931,6 +943,11 @@ private fun VaultExplorerScreen(
     state: VaultUiState,
     viewModel: VaultViewModel
 ) {
+    val context = LocalContext.current
+    val openExternally: (VaultFileEntry) -> Unit = { entry ->
+        viewModel.openEntryExternally(context, entry)
+    }
+
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewNoteDialog by remember { mutableStateOf(false) }
     var showMediaImportDialog by remember { mutableStateOf(false) }
@@ -1231,6 +1248,7 @@ private fun VaultExplorerScreen(
                             entry = entry,
                             canModify = !isReadOnly,
                             onOpen = { viewModel.openEntryInMemory(entry) },
+                            onOpenExternal = { openExternally(entry) },
                             onExport = { viewModel.requestExportEntry(entry) },
                             onDelete = { viewModel.deleteEntry(entry) }
                         )
@@ -1310,6 +1328,7 @@ private fun VaultExplorerScreen(
                     bitmap = preview.bitmap,
                     siblingMedia = siblingImages,
                     onNavigateTo = viewModel::openEntryInMemory,
+                    onOpenExternal = { openExternally(preview.entry) },
                     onExport = { viewModel.requestExportEntry(preview.entry) },
                     onClose = viewModel::closePreview
                 )
@@ -1320,6 +1339,7 @@ private fun VaultExplorerScreen(
                     reader = preview.reader,
                     siblingVideos = siblingVideos,
                     onNavigateTo = viewModel::openEntryInMemory,
+                    onOpenExternal = { openExternally(preview.entry) },
                     onExport = { viewModel.requestExportEntry(preview.entry) },
                     onClose = viewModel::closePreview
                 )
@@ -1341,13 +1361,22 @@ private fun VaultExplorerScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace
                             )
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = { viewModel.requestExportEntry(preview.entry) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("ส่งออกไฟล์ (Export)")
+                            }
                         }
                     },
                     confirmButton = {
-                        Button(onClick = { viewModel.requestExportEntry(preview.entry) }) {
-                            Icon(Icons.Default.Download, contentDescription = null)
+                        Button(onClick = { openExternally(preview.entry) }) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("ส่งออกไฟล์ (Export)")
+                            Text("เปิดด้วยแอปอื่น")
                         }
                     },
                     dismissButton = {
@@ -1375,6 +1404,7 @@ private fun VaultEntryRow(
     entry: VaultFileEntry,
     canModify: Boolean,
     onOpen: () -> Unit,
+    onOpenExternal: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1387,25 +1417,86 @@ private fun VaultEntryRow(
             .clickable(onClick = onOpen)
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = when {
-                    entry.isDirectory -> Icons.Default.Folder
-                    isImg -> Icons.Default.Image
-                    isVid -> Icons.Default.VideoFile
-                    else -> Icons.AutoMirrored.Filled.InsertDriveFile
-                },
-                contentDescription = null,
-                tint = when {
-                    entry.isDirectory -> MaterialTheme.colorScheme.primary
-                    isImg -> MaterialTheme.colorScheme.tertiary
-                    isVid -> MaterialTheme.colorScheme.secondary
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.size(28.dp)
-            )
+            if (isImg || isVid) {
+                val thumb by produceState<Bitmap?>(
+                    initialValue = VaultThumbnailLoader.getCached(entry),
+                    key1 = entry.path,
+                    key2 = entry.sizeBytes,
+                    key3 = entry.lastModifiedEpochMs
+                ) {
+                    if (value == null) {
+                        value = VaultThumbnailLoader.loadThumbnail(entry)
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = thumb
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = entry.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isImg) Icons.Default.Image else Icons.Default.VideoFile,
+                            contentDescription = null,
+                            tint = if (isImg) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            },
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    if (isVid) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.58f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier.size(40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (entry.isDirectory) {
+                            Icons.Default.Folder
+                        } else {
+                            Icons.AutoMirrored.Filled.InsertDriveFile
+                        },
+                        contentDescription = null,
+                        tint = if (entry.isDirectory) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -1424,20 +1515,44 @@ private fun VaultEntryRow(
                 Text(
                     text = "$typeTag • ${formatTimestamp(entry.lastModifiedEpochMs)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (!entry.isDirectory) {
-                IconButton(onClick = onExport) {
-                    Icon(Icons.Default.Download, contentDescription = "ส่งออกไฟล์")
+                IconButton(
+                    onClick = onOpenExternal,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "เปิดด้วยแอปอื่น",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onExport,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = "ส่งออกไฟล์",
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
             if (canModify) {
-                IconButton(onClick = onDelete) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(38.dp)
+                ) {
                     Icon(
-                        Icons.Default.DeleteOutline,
+                        imageVector = Icons.Default.DeleteOutline,
                         contentDescription = "ลบ",
-                        tint = MaterialTheme.colorScheme.error
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

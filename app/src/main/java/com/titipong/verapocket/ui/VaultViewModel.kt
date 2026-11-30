@@ -1,6 +1,10 @@
 package com.titipong.verapocket.ui
 
+import android.app.Activity
 import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -19,6 +23,7 @@ import com.titipong.verapocket.guard.AndroidContentBlockSource
 import com.titipong.verapocket.guard.GuardedVeraCryptVolume
 import com.titipong.verapocket.guard.VolumeShieldStatus
 import com.titipong.verapocket.guard.WriteAheadJournal
+import com.titipong.verapocket.provider.VaultExternalFileProvider
 import com.titipong.verapocket.provider.VeraPocketDocumentsProvider
 import com.titipong.verapocket.service.ActiveVaultSession
 import com.titipong.verapocket.service.RecentContainerItem
@@ -666,6 +671,45 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     fun closePreview() {
         closeActivePreviewReader(_uiState.value.previewContent)
         _uiState.update { it.copy(previewContent = null) }
+    }
+
+    /**
+     * Opens an encrypted file in an external Android app (VLC, MX Player, Photos, PDF viewer, etc.)
+     * using [VaultExternalFileProvider]'s seekable proxy FD — zero plaintext temp files on disk!
+     */
+    fun openEntryExternally(context: Context, entry: VaultFileEntry) {
+        if (entry.isDirectory) return
+        if (_uiState.value.previewContent is InMemoryPreviewContent.VideoStream) {
+            closePreview()
+        }
+        val pair = VaultExternalFileProvider.createExternalUri(entry)
+        if (pair == null) {
+            _uiState.update { it.copy(errorMessage = "โวลุ่มถูกล็อกแล้ว ไม่สามารถเปิดไฟล์ภายนอกได้") }
+            return
+        }
+        val (uri, mime) = pair
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            clipData = ClipData.newRawUri(entry.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(viewIntent, "เปิด '${entry.name}' ด้วยแอปอื่น").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        try {
+            context.startActivity(chooser)
+        } catch (_: ActivityNotFoundException) {
+            _uiState.update {
+                it.copy(errorMessage = "ไม่พบแอปบนเครื่องที่รองรับไฟล์ชนิดนี้ (${entry.name})")
+            }
+        } catch (err: Throwable) {
+            _uiState.update {
+                it.copy(errorMessage = "ไม่สามารถเปิดไฟล์ด้วยแอปอื่นได้: ${err.message}")
+            }
+        }
     }
 
     fun requestExportEntry(entry: VaultFileEntry) {

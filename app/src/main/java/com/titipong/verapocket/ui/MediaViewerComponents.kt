@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -210,6 +211,7 @@ fun InAppImageViewerOverlay(
     bitmap: Bitmap,
     siblingMedia: List<VaultFileEntry>,
     onNavigateTo: (VaultFileEntry) -> Unit,
+    onOpenExternal: () -> Unit,
     onExport: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -311,6 +313,13 @@ fun InAppImageViewerOverlay(
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
+                IconButton(onClick = onOpenExternal) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "เปิดด้วยแอปภายนอก",
+                        tint = Color.White
+                    )
+                }
                 IconButton(onClick = onExport) {
                     Icon(
                         imageVector = Icons.Default.Download,
@@ -383,6 +392,7 @@ fun InAppVideoPlayerOverlay(
     reader: VaultFileReader,
     siblingVideos: List<VaultFileEntry>,
     onNavigateTo: (VaultFileEntry) -> Unit,
+    onOpenExternal: () -> Unit,
     onExport: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -478,7 +488,7 @@ fun InAppVideoPlayerOverlay(
                                             positionMs = durationMs
                                         }
                                         mp.setOnErrorListener { _, what, extra ->
-                                            playerError = "ไม่สามารถเล่นวิดีโอนี้ได้ (Codec error $what/$extra)"
+                                            playerError = "ไม่สามารถเล่นวิดีโอนี้ได้ในตัวเล่นพื้นฐาน (Codec $what/$extra)"
                                             isPrepared = false
                                             isPlaying = false
                                             true
@@ -490,7 +500,7 @@ fun InAppVideoPlayerOverlay(
                                 }
 
                                 override fun onSurfaceTextureSizeChanged(
-                                    surface: SurfaceTexture,
+                                    surfaceTexture: SurfaceTexture,
                                     width: Int,
                                     height: Int
                                 ) = Unit
@@ -537,8 +547,11 @@ fun InAppVideoPlayerOverlay(
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Spacer(Modifier.height(10.dp))
+                            TextButton(onClick = onOpenExternal) {
+                                Text("เปิดด้วยแอปวิดีโอภายนอก (เช่น VLC / MX Player)")
+                            }
                             TextButton(onClick = onExport) {
-                                Text("ส่งออกไฟล์วิดีโอเพื่อเปิดด้วยแอปอื่น")
+                                Text("ส่งออกไฟล์วิดีโอ")
                             }
                         }
                     }
@@ -586,6 +599,13 @@ fun InAppVideoPlayerOverlay(
                     Icon(
                         imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = "เปิด/ปิดเสียง",
+                        tint = Color.White
+                    )
+                }
+                IconButton(onClick = onOpenExternal) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = "เปิดด้วยแอปภายนอก",
                         tint = Color.White
                     )
                 }

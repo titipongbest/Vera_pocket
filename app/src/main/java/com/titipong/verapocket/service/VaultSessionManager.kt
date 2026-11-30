@@ -59,6 +59,8 @@ object VaultSessionManager {
     fun lockCurrentSession(context: Context) {
         val current = _activeSession.value
         _activeSession.value = null
+        com.titipong.verapocket.provider.VaultExternalFileProvider.revokeAllTokens()
+        com.titipong.verapocket.ui.VaultThumbnailLoader.clearAll()
         if (current != null) {
             runCatching { current.volume.close() }
         }
