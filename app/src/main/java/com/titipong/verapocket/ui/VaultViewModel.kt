@@ -45,8 +45,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.media.MediaScannerConnection
 import android.webkit.MimeTypeMap
 import com.titipong.verapocket.fs.VaultFileReader
+import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 
@@ -74,10 +76,18 @@ sealed class InMemoryPreviewContent {
     ) : InMemoryPreviewContent()
 }
 
+data class LocalImportCandidate(
+    val displayName: String,
+    val mimeType: String? = null,
+    val contentUri: Uri? = null,
+    val filePath: String? = null
+)
+
 data class ImportedSourceItem(
-    val uri: Uri,
+    val uri: Uri? = null,
     val fileName: String,
-    val mimeType: String?
+    val mimeType: String?,
+    val filePath: String? = null
 )
 
 data class VaultUiState(
@@ -576,6 +586,103 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeMediaFilter = filter) }
     }
 
+    fun importLocalCandidates(candidates: List<LocalImportCandidate>) {
+        if (candidates.isEmpty()) return
+        val session = VaultSessionManager.activeSession.value ?: return
+        val ctx = getApplication<Application>()
+        val base = _uiState.value.currentPath
+
+        viewModelScope.launch {
+            val total = candidates.size
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "กำลังเข้ารหัสและนำเข้า (1/$total)...",
+                    createProgress = 0.02f,
+                    errorMessage = null
+                )
+            }
+
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val importedItems = ArrayList<ImportedSourceItem>(total)
+                    for ((idx, item) in candidates.withIndex()) {
+                        val cleaned = item.displayName
+                            .replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), "_")
+                            .trim()
+                            .trimEnd('.')
+                        val fileName = cleaned.ifBlank {
+                            item.contentUri?.let { resolveMediaSafeFileName(it, idx + 1) } ?: "file_${idx + 1}"
+                        }
+                        val mimeType = item.mimeType
+                            ?: item.contentUri?.let { runCatching { ctx.contentResolver.getType(it) }.getOrNull() }
+                            ?: VaultExternalFileProvider.guessMimeType(fileName)
+
+                        _uiState.update {
+                            it.copy(
+                                busyMessage = "กำลังเข้ารหัสและนำเข้า (${idx + 1}/$total): $fileName",
+                                createProgress = idx.toFloat() / total.toFloat()
+                            )
+                        }
+                        val targetPath = if (base == "/") "/$fileName" else "$base/$fileName"
+                        val bytes = when {
+                            item.contentUri != null ->
+                                ctx.contentResolver.openInputStream(item.contentUri)?.use { it.readBytes() }
+                                    ?: item.filePath?.let { File(it).takeIf { f -> f.canRead() }?.readBytes() }
+                            item.filePath != null ->
+                                File(item.filePath).takeIf { it.exists() && it.canRead() }?.readBytes()
+                            else -> null
+                        } ?: throw IOException("ไม่สามารถอ่านไฟล์ '$fileName' ได้")
+
+                        try {
+                            session.fileSystem.writeFile(targetPath, bytes)
+                        } finally {
+                            SecureBytes.wipe(bytes)
+                        }
+                        importedItems.add(
+                            ImportedSourceItem(
+                                uri = item.contentUri,
+                                fileName = fileName,
+                                mimeType = mimeType,
+                                filePath = item.filePath
+                            )
+                        )
+                        _uiState.update {
+                            it.copy(createProgress = (idx + 1).toFloat() / total.toFloat())
+                        }
+                    }
+                    importedItems
+                }
+            }.onSuccess { importedItems ->
+                refreshUnlockedDirectory(base)
+                val count = importedItems.size
+                val msg = if (count == 1) {
+                    "นำเข้าไฟล์ '${importedItems[0].fileName}' สำเร็จและปลอดภัย"
+                } else {
+                    "นำเข้าสื่อ/ไฟล์ทั้งหมด $count รายการสำเร็จและปลอดภัย"
+                }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        statusBanner = msg,
+                        postImportDeletePromptItems = importedItems,
+                        postImportSummary = msg
+                    )
+                }
+            }.onFailure { err ->
+                refreshUnlockedDirectory(base)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        errorMessage = "นำเข้าไฟล์ไม่สำเร็จ: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
     fun importExternalFile(sourceUri: Uri) {
         importExternalFiles(listOf(sourceUri))
     }
@@ -703,7 +810,27 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     val mediaStoreUrisToRequest = ArrayList<Uri>()
 
                     for (item in items) {
+                        // 1. Direct File path deletion (works immediately for In-App File Browser with All Files Access)
+                        if (item.filePath != null && item.uri == null) {
+                            val file = File(item.filePath)
+                            val deleted = runCatching { !file.exists() || file.delete() }.getOrDefault(false)
+                            if (deleted) {
+                                directDeleted++
+                                runCatching {
+                                    MediaScannerConnection.scanFile(ctx, arrayOf(item.filePath), null, null)
+                                }
+                            } else {
+                                failedCount++
+                            }
+                            continue
+                        }
+
                         val uri = item.uri
+                        if (uri == null) {
+                            failedCount++
+                            continue
+                        }
+
                         val isMediaOrPicker = uri.authority == "media" ||
                             uri.path.orEmpty().contains("/picker")
 
@@ -720,7 +847,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                 failedCount++
                             }
                         } else {
-                            // SAF Document URI (from OpenMultipleDocuments)
+                            // SAF Document URI (from OpenMultipleDocuments fallback)
                             val deletedViaSaf = runCatching {
                                 DocumentsContract.deleteDocument(resolver, uri)
                             }.getOrDefault(false) || runCatching {
@@ -799,7 +926,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun resolveMediaStoreUri(context: Context, item: ImportedSourceItem): Uri? {
-        val uri = item.uri
+        val uri = item.uri ?: return null
         val path = uri.path.orEmpty()
         // Already a direct MediaStore URI (not a Photo Picker proxy URI)
         if (uri.authority == "media" && !path.contains("picker")) {
@@ -851,7 +978,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             setBusy(true, "กำลังลบ '${entry.name}'...")
             runCatching {
                 withContext(Dispatchers.IO) {
-                    session.fileSystem.delete(entry.path)
+                    session.fileSystem.deleteRecursive(entry.path)
                 }
             }.onSuccess {
                 refreshUnlockedDirectory(base)

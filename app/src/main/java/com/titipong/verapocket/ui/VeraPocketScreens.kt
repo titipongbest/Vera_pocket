@@ -1100,8 +1100,11 @@ private fun VaultExplorerScreen(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewNoteDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingSingleDeleteEntry by remember { mutableStateOf<VaultFileEntry?>(null) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showBatchExportTargetDialog by remember { mutableStateOf(false) }
+    var showInAppMediaPicker by remember { mutableStateOf(false) }
+    var showInAppFileBrowser by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
 
     var isSearchVisible by remember { mutableStateOf(false) }
@@ -1124,15 +1127,8 @@ private fun VaultExplorerScreen(
         }
     }
 
-    // Use OpenMultipleDocuments filtered to image/* & video/* instead of Android Photo Picker
-    // (PickMultipleVisualMedia redacts OpenableColumns.DISPLAY_NAME into numeric IDs like 1000338827.jpg)
-    val importVisualMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) viewModel.importExternalFiles(uris)
-    }
-
-    val importFilesLauncher = rememberLauncherForActivityResult(
+    // Optional fallback SAF picker (only used if user explicitly taps fallback in the built-in file browser)
+    val importFilesFallbackLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.importExternalFiles(uris)
@@ -1426,7 +1422,7 @@ private fun VaultExplorerScreen(
                             SmallFloatingActionButton(
                                 onClick = {
                                     fabExpanded = false
-                                    importVisualMediaLauncher.launch(arrayOf("image/*", "video/*"))
+                                    showInAppMediaPicker = true
                                 }
                             ) {
                                 Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1438,7 +1434,7 @@ private fun VaultExplorerScreen(
                             SmallFloatingActionButton(
                                 onClick = {
                                     fabExpanded = false
-                                    importFilesLauncher.launch(arrayOf("*/*"))
+                                    showInAppFileBrowser = true
                                 }
                             ) {
                                 Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1677,7 +1673,7 @@ private fun VaultExplorerScreen(
                             onLongPress = { viewModel.startSelection(entry.path) },
                             onOpenExternal = { openExternally(entry) },
                             onExport = { viewModel.requestExportEntry(entry) },
-                            onDelete = { viewModel.deleteEntry(entry) }
+                            onDelete = { pendingSingleDeleteEntry = entry }
                         )
                     }
                 }
@@ -1790,8 +1786,39 @@ private fun VaultExplorerScreen(
         }
     }
 
+    val singleDeleteTarget = pendingSingleDeleteEntry
+    if (singleDeleteTarget != null) {
+        val confirmText = if (singleDeleteTarget.isDirectory) {
+            "ต้องการลบโฟลเดอร์ '${singleDeleteTarget.name}' และไฟล์ทั้งหมดด้านในออกจากคอนเทนเนอร์ใช่หรือไม่?\n\nการลบนี้ไม่สามารถกู้คืนได้"
+        } else {
+            "ต้องการลบไฟล์ '${singleDeleteTarget.name}' ออกจากคอนเทนเนอร์ใช่หรือไม่?\n\nการลบนี้ไม่สามารถกู้คืนได้"
+        }
+        AlertDialog(
+            onDismissRequest = { pendingSingleDeleteEntry = null },
+            title = { Text("ยืนยันการลบ", fontWeight = FontWeight.Bold) },
+            text = { Text(confirmText) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingSingleDeleteEntry = null
+                        viewModel.deleteEntry(singleDeleteTarget)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("ลบ")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSingleDeleteEntry = null }) { Text("ยกเลิก") }
+            }
+        )
+    }
+
     if (showBatchDeleteConfirm && state.selectedPaths.isNotEmpty()) {
-        val selectedFolderCount = state.directoryEntries.count {
+        val knownEntries = (state.directoryEntries + globalSearchResults).distinctBy { it.path }
+        val selectedFolderCount = knownEntries.count {
             it.isDirectory && it.path in state.selectedPaths
         }
         val extraWarning = if (selectedFolderCount > 0) {
@@ -1960,6 +1987,30 @@ private fun VaultExplorerScreen(
             onSyncMirrors = viewModel::syncMirrorFatTables,
             onRepairHeaders = viewModel::repairHeadersWithPassword,
             onExportHeaderBackup = viewModel::exportHeaderBackup
+        )
+    }
+
+    if (showInAppMediaPicker) {
+        InAppMediaPickerOverlay(
+            onDismiss = { showInAppMediaPicker = false },
+            onImportSelected = { items ->
+                showInAppMediaPicker = false
+                viewModel.importLocalCandidates(items)
+            }
+        )
+    }
+
+    if (showInAppFileBrowser) {
+        InAppFileBrowserOverlay(
+            onDismiss = { showInAppFileBrowser = false },
+            onImportSelected = { items ->
+                showInAppFileBrowser = false
+                viewModel.importLocalCandidates(items)
+            },
+            onFallbackSystemPicker = {
+                showInAppFileBrowser = false
+                importFilesFallbackLauncher.launch(arrayOf("*/*"))
+            }
         )
     }
 }

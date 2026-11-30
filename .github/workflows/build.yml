@@ -78,6 +78,6 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Exact Original Filenames on Import & Export (`v1.9.1`)**: Switched photo/video import away from Android Photo Picker's redacted numeric IDs (`1000338827.jpg`) to `OpenMultipleDocuments` (`image/*`, `video/*`) with MediaStore fallback lookup, and matched exact extension MIME types across single-file export, Downloads batch export, and SAF folder export so filenames & extensions are always preserved 100% intact
-            - **Post-Import Original File Delete Prompt**: Prompts whether to keep or delete source files from the device after importing (supports Android 11+ `MediaStore.createDeleteRequest` and SAF `DocumentsContract.deleteDocument`)
-            - **In-Vault Live Search + `By NorthXbar` Credit + Version Badge** + Photo Swipe & Pro Video Gestures + Hardware AES-CE XTS + Multi-Select + 1-Tap Notification Lock
+            - **Built-in In-App Media & File Pickers (`v2.0.0`)**: Import photos, videos, and files directly inside VeraPocket with **multi-select enabled by default** (3-column photo/video grid with album/type filters, numbered badges, live search, and built-in multi-folder file browser) — no external system file manager required and 100% original filenames preserved!
+            - **Always Confirm Before Deleting**: Every trash/delete button (single-item or multi-select batch delete) now requires explicit confirmation before deleting
+            - **Post-Import & Post-Export Delete Prompts** + Exact Original Filenames on Import & Export + In-Vault Live Search + `By NorthXbar` Credit + Photo Swipe & Pro Video Gestures + Hardware AES-CE XTS
