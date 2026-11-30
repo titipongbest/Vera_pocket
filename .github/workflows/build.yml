@@ -78,9 +78,6 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **UI Polish & Edge-to-Edge Fixes (`v1.4.1`)**:
-              - Fixed Home Screen buttons (`เปิด .hc / .vc` / `สร้างใหม่`) so Thai text never wraps or clips
-              - Made the 5-Layer Active Guard card collapsible (tap to expand/hide long description)
-              - Slimmed down the in-vault `Root (/)` breadcrumb bar and removed unused banner padding for maximum file list space
-              - Added `navigationBarsPadding()` to the multi-select bottom bar so **Export / Move / Delete** buttons never overlap the Android navigation bar
-            - **Long-Press Multi-Select + RAM-Only Thumbnails + Zero-Temp-File External Apps + 1-Tap Lock from Notification**
+            - **Direct Photo & Video Picker (`v1.4.2`)**: Tapping **"นำเข้ารูป / วิดีโอ"** opens the Photo & Video multi-picker immediately without an extra confirmation dialog
+            - **UI Polish & Edge-to-Edge Fixes**: Non-clipping Home buttons, collapsible 5-Layer Guard card, slim `Root (/)` bar, and proper bottom navigation bar padding for multi-select actions
+            - **Long-Press Multi-Select (Export / Move / Delete) + RAM-Only Thumbnails + Zero-Temp-File External Apps + 1-Tap Lock from Notification**

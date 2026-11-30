@@ -1025,7 +1025,6 @@ private fun VaultExplorerScreen(
 
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewNoteDialog by remember { mutableStateOf(false) }
-    var showMediaImportDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
@@ -1239,7 +1238,9 @@ private fun VaultExplorerScreen(
                             SmallFloatingActionButton(
                                 onClick = {
                                     fabExpanded = false
-                                    showMediaImportDialog = true
+                                    importVisualMediaLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
                                 }
                             ) {
                                 Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1474,30 +1475,6 @@ private fun VaultExplorerScreen(
                 }
             }
         }
-    }
-
-    if (showMediaImportDialog) {
-        InAppMediaImportDialog(
-            onDismiss = { showMediaImportDialog = false },
-            onPickImagesOnly = {
-                showMediaImportDialog = false
-                importVisualMediaLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
-            onPickVideosOnly = {
-                showMediaImportDialog = false
-                importVisualMediaLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                )
-            },
-            onPickImagesAndVideos = {
-                showMediaImportDialog = false
-                importVisualMediaLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                )
-            }
-        )
     }
 
     if (showNewFolderDialog) {
