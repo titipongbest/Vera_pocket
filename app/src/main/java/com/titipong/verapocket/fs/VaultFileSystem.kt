@@ -38,12 +38,18 @@ data class FatHealthReport(
         get() = fatMirrorsMatch && crossLinkedClusters == 0 && invalidChainEntries == 0
 }
 
+interface VaultFileReader : java.io.Closeable {
+    val sizeBytes: Long
+    fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int
+}
+
 interface VaultFileSystem {
     val fsKind: FileSystemKind
     val volumeLabel: String
 
     fun listDirectory(path: String): List<VaultFileEntry>
     fun readFile(path: String): ByteArray
+    fun openFileReader(path: String): VaultFileReader
     fun writeFile(path: String, content: ByteArray)
     fun createDirectory(path: String)
     fun delete(path: String)

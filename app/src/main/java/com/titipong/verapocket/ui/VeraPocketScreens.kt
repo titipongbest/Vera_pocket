@@ -3,9 +3,9 @@ package com.titipong.verapocket.ui
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,13 +41,16 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
@@ -877,19 +879,41 @@ private fun VaultExplorerScreen(
 ) {
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewNoteDialog by remember { mutableStateOf(false) }
+    var showMediaImportDialog by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
 
-    val importFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) viewModel.importExternalFile(uri)
+    val importVisualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importExternalFiles(uris)
     }
 
-    BackHandler(enabled = state.currentPath != "/") {
+    val importFilesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.importExternalFiles(uris)
+    }
+
+    BackHandler(enabled = state.currentPath != "/" && state.previewContent == null) {
         viewModel.navigateUp()
     }
 
     val isReadOnly = state.shieldStatus?.isReadOnlyShieldActive ?: true
+    val filteredEntries = remember(state.directoryEntries, state.activeMediaFilter) {
+        state.directoryEntries.filter { MediaFileClassifier.matchesFilter(it, state.activeMediaFilter) }
+    }
+    val imageCount = remember(state.directoryEntries) {
+        state.directoryEntries.count { !it.isDirectory && MediaFileClassifier.isImage(it.name) }
+    }
+    val videoCount = remember(state.directoryEntries) {
+        state.directoryEntries.count { !it.isDirectory && MediaFileClassifier.isVideo(it.name) }
+    }
+    val siblingImages = remember(state.directoryEntries) {
+        state.directoryEntries.filter { !it.isDirectory && MediaFileClassifier.isImage(it.name) }
+    }
+    val siblingVideos = remember(state.directoryEntries) {
+        state.directoryEntries.filter { !it.isDirectory && MediaFileClassifier.isVideo(it.name) }
+    }
 
     Scaffold(
         topBar = {
@@ -962,13 +986,25 @@ private fun VaultExplorerScreen(
                             SmallFloatingActionButton(
                                 onClick = {
                                     fabExpanded = false
-                                    importFileLauncher.launch(arrayOf("*/*"))
+                                    showMediaImportDialog = true
+                                }
+                            ) {
+                                Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.PermMedia, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("นำเข้ารูป / วิดีโอ")
+                                }
+                            }
+                            SmallFloatingActionButton(
+                                onClick = {
+                                    fabExpanded = false
+                                    importFilesLauncher.launch(arrayOf("*/*"))
                                 }
                             ) {
                                 Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Default.UploadFile, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("นำเข้าไฟล์")
+                                    Text("นำเข้าไฟล์อื่นๆ")
                                 }
                             }
                             SmallFloatingActionButton(
@@ -1052,7 +1088,7 @@ private fun VaultExplorerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TextButton(onClick = { viewModel.navigateToDirectory("/") }) {
@@ -1069,11 +1105,46 @@ private fun VaultExplorerScreen(
                     }
                 }
             }
+
+            // In-app Media Filter bar (All / Photos / Videos / Other)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MediaFilter.entries.forEach { filter ->
+                    val label = when (filter) {
+                        MediaFilter.IMAGES -> "${filter.label} ($imageCount)"
+                        MediaFilter.VIDEOS -> "${filter.label} ($videoCount)"
+                        else -> filter.label
+                    }
+                    FilterChip(
+                        selected = state.activeMediaFilter == filter,
+                        onClick = { viewModel.setMediaFilter(filter) },
+                        label = { Text(label) },
+                        leadingIcon = when (filter) {
+                            MediaFilter.IMAGES -> ({
+                                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            })
+                            MediaFilter.VIDEOS -> ({
+                                Icon(Icons.Default.VideoFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            })
+                            else -> null
+                        }
+                    )
+                }
+            }
             HorizontalDivider()
 
-            if (state.directoryEntries.isEmpty()) {
+            if (filteredEntries.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
                         Icon(
                             Icons.Default.FolderOpen,
                             contentDescription = null,
@@ -1082,10 +1153,13 @@ private fun VaultExplorerScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = if (isReadOnly) {
-                                "โฟลเดอร์ว่างเปล่า (สลับเป็น Safe Write มุมขวาบนเพื่อเพิ่มไฟล์)"
-                            } else {
-                                "โฟลเดอร์ว่างเปล่า กดปุ่ม + เพื่อนำเข้าไฟล์หรือสร้างโน้ตลับ"
+                            text = when {
+                                state.directoryEntries.isNotEmpty() ->
+                                    "ไม่พบรายการประเภท '${state.activeMediaFilter.label}' ในโฟลเดอร์นี้"
+                                isReadOnly ->
+                                    "โฟลเดอร์ว่างเปล่า (สลับเป็น Safe Write มุมขวาบนเพื่อเพิ่มรูป/วิดีโอ)"
+                                else ->
+                                    "โฟลเดอร์ว่างเปล่า กดปุ่ม + เพื่อนำเข้ารูปภาพ วิดีโอ หรือสร้างโน้ตลับ"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1098,7 +1172,7 @@ private fun VaultExplorerScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(state.directoryEntries, key = { it.path }) { entry ->
+                    items(filteredEntries, key = { it.path }) { entry ->
                         VaultEntryRow(
                             entry = entry,
                             canModify = !isReadOnly,
@@ -1110,6 +1184,30 @@ private fun VaultExplorerScreen(
                 }
             }
         }
+    }
+
+    if (showMediaImportDialog) {
+        InAppMediaImportDialog(
+            onDismiss = { showMediaImportDialog = false },
+            onPickImagesOnly = {
+                showMediaImportDialog = false
+                importVisualMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onPickVideosOnly = {
+                showMediaImportDialog = false
+                importVisualMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            },
+            onPickImagesAndVideos = {
+                showMediaImportDialog = false
+                importVisualMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                )
+            }
+        )
     }
 
     if (showNewFolderDialog) {
@@ -1153,34 +1251,23 @@ private fun VaultExplorerScreen(
                 )
             }
             is InMemoryPreviewContent.ImagePreview -> {
-                AlertDialog(
-                    onDismissRequest = viewModel::closePreview,
-                    title = { Text(preview.entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    text = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Image(
-                                bitmap = preview.bitmap.asImageBitmap(),
-                                contentDescription = preview.entry.name,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 420.dp)
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "ถอดรหัสใน RAM โดยตรง • ไม่สร้างไฟล์ชั่วคราวลงเครื่อง",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { viewModel.requestExportEntry(preview.entry) }) {
-                            Text("ส่งออกไฟล์")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = viewModel::closePreview) { Text("ปิด") }
-                    }
+                InAppImageViewerOverlay(
+                    entry = preview.entry,
+                    bitmap = preview.bitmap,
+                    siblingMedia = siblingImages,
+                    onNavigateTo = viewModel::openEntryInMemory,
+                    onExport = { viewModel.requestExportEntry(preview.entry) },
+                    onClose = viewModel::closePreview
+                )
+            }
+            is InMemoryPreviewContent.VideoStream -> {
+                InAppVideoPlayerOverlay(
+                    entry = preview.entry,
+                    reader = preview.reader,
+                    siblingVideos = siblingVideos,
+                    onNavigateTo = viewModel::openEntryInMemory,
+                    onExport = { viewModel.requestExportEntry(preview.entry) },
+                    onClose = viewModel::closePreview
                 )
             }
             is InMemoryPreviewContent.BinarySummary -> {
@@ -1237,6 +1324,9 @@ private fun VaultEntryRow(
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val isImg = !entry.isDirectory && MediaFileClassifier.isImage(entry.name)
+    val isVid = !entry.isDirectory && MediaFileClassifier.isVideo(entry.name)
+
     ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -1247,16 +1337,18 @@ private fun VaultEntryRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = if (entry.isDirectory) {
-                    Icons.Default.Folder
-                } else {
-                    Icons.AutoMirrored.Filled.InsertDriveFile
+                imageVector = when {
+                    entry.isDirectory -> Icons.Default.Folder
+                    isImg -> Icons.Default.Image
+                    isVid -> Icons.Default.VideoFile
+                    else -> Icons.AutoMirrored.Filled.InsertDriveFile
                 },
                 contentDescription = null,
-                tint = if (entry.isDirectory) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.secondary
+                tint = when {
+                    entry.isDirectory -> MaterialTheme.colorScheme.primary
+                    isImg -> MaterialTheme.colorScheme.tertiary
+                    isVid -> MaterialTheme.colorScheme.secondary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 modifier = Modifier.size(28.dp)
             )
@@ -1269,13 +1361,14 @@ private fun VaultEntryRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val subtitle = if (entry.isDirectory) {
-                    "โฟลเดอร์ • ${formatTimestamp(entry.lastModifiedEpochMs)}"
-                } else {
-                    "${formatBytes(entry.sizeBytes)} • ${formatTimestamp(entry.lastModifiedEpochMs)}"
+                val typeTag = when {
+                    entry.isDirectory -> "โฟลเดอร์"
+                    isImg -> "รูปภาพ • ${formatBytes(entry.sizeBytes)}"
+                    isVid -> "วิดีโอ • ${formatBytes(entry.sizeBytes)}"
+                    else -> formatBytes(entry.sizeBytes)
                 }
                 Text(
-                    text = subtitle,
+                    text = "$typeTag • ${formatTimestamp(entry.lastModifiedEpochMs)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

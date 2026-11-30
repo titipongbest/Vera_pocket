@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.webkit.MimeTypeMap
+import com.titipong.verapocket.fs.VaultFileReader
 import java.io.IOException
 import java.security.MessageDigest
 
@@ -42,6 +44,11 @@ sealed class InMemoryPreviewContent {
     data class ImagePreview(
         val entry: VaultFileEntry,
         val bitmap: Bitmap
+    ) : InMemoryPreviewContent()
+
+    data class VideoStream(
+        val entry: VaultFileEntry,
+        val reader: VaultFileReader
     ) : InMemoryPreviewContent()
 
     data class BinarySummary(
@@ -67,6 +74,7 @@ data class VaultUiState(
     val isVaultUnlocked: Boolean = false,
     val activeVaultName: String = "",
     val currentPath: String = "/",
+    val activeMediaFilter: MediaFilter = MediaFilter.ALL,
     val directoryEntries: List<VaultFileEntry> = emptyList(),
     val shieldStatus: VolumeShieldStatus? = null,
     val healthReport: FatHealthReport? = null,
@@ -88,11 +96,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             VaultSessionManager.activeSession.collect { session ->
                 if (session == null) {
+                    closeActivePreviewReader(_uiState.value.previewContent)
                     _uiState.update {
                         it.copy(
                             isVaultUnlocked = false,
                             activeVaultName = "",
                             currentPath = "/",
+                            activeMediaFilter = MediaFilter.ALL,
                             directoryEntries = emptyList(),
                             shieldStatus = null,
                             healthReport = null,
@@ -510,28 +520,72 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setMediaFilter(filter: MediaFilter) {
+        _uiState.update { it.copy(activeMediaFilter = filter) }
+    }
+
     fun importExternalFile(sourceUri: Uri) {
+        importExternalFiles(listOf(sourceUri))
+    }
+
+    fun importExternalFiles(sourceUris: List<Uri>) {
+        if (sourceUris.isEmpty()) return
         val session = VaultSessionManager.activeSession.value ?: return
         val ctx = getApplication<Application>()
         val base = _uiState.value.currentPath
-        val fileName = resolveDisplayName(sourceUri)
-        val targetPath = if (base == "/") "/$fileName" else "$base/$fileName"
 
         viewModelScope.launch {
-            setBusy(true, "กำลังเข้ารหัสและนำเข้า '$fileName' แบบ Atomic Transaction...")
+            val total = sourceUris.size
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "กำลังเข้ารหัสและนำเข้า (1/$total)...",
+                    createProgress = 0.02f,
+                    errorMessage = null
+                )
+            }
+
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val bytes = ctx.contentResolver.openInputStream(sourceUri)?.use { it.readBytes() }
-                        ?: throw IOException("ไม่สามารถอ่านไฟล์ต้นทางได้")
-                    session.fileSystem.writeFile(targetPath, bytes)
+                    var importedCount = 0
+                    for ((idx, uri) in sourceUris.withIndex()) {
+                        val fileName = resolveMediaSafeFileName(uri, idx + 1)
+                        _uiState.update {
+                            it.copy(
+                                busyMessage = "กำลังเข้ารหัสและนำเข้า (${idx + 1}/$total): $fileName",
+                                createProgress = idx.toFloat() / total.toFloat()
+                            )
+                        }
+                        val targetPath = if (base == "/") "/$fileName" else "$base/$fileName"
+                        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw IOException("ไม่สามารถอ่านไฟล์ '$fileName' ได้")
+                        session.fileSystem.writeFile(targetPath, bytes)
+                        importedCount++
+                        _uiState.update {
+                            it.copy(createProgress = (idx + 1).toFloat() / total.toFloat())
+                        }
+                    }
+                    importedCount
                 }
-            }.onSuccess {
+            }.onSuccess { count ->
                 refreshUnlockedDirectory(base)
+                val msg = if (count == 1) {
+                    "นำเข้าไฟล์ 1 รายการสำเร็จและปลอดภัย"
+                } else {
+                    "นำเข้าสื่อ/ไฟล์ทั้งหมด $count รายการสำเร็จและปลอดภัย"
+                }
                 _uiState.update {
-                    it.copy(isBusy = false, statusBanner = "นำเข้าไฟล์ '$fileName' สำเร็จและปลอดภัย")
+                    it.copy(isBusy = false, createProgress = null, statusBanner = msg)
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, errorMessage = err.message) }
+                refreshUnlockedDirectory(base)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        errorMessage = "นำเข้าไฟล์ไม่สำเร็จ: ${err.message}"
+                    )
+                }
             }
         }
     }
@@ -562,32 +616,42 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val session = VaultSessionManager.activeSession.value ?: return
+        closeActivePreviewReader(_uiState.value.previewContent)
+
         viewModelScope.launch {
-            setBusy(true, "กำลังถอดรหัส '${entry.name}' ในหน่วยความจำ (Zero Temp File)...")
+            setBusy(true, "กำลังเปิด '${entry.name}' ในแอป (Zero Temp File)...")
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val bytes = session.fileSystem.readFile(entry.path)
-                    val ext = entry.name.substringAfterLast('.', "").lowercase()
                     when {
-                        ext in setOf("png", "jpg", "jpeg", "webp", "bmp", "gif") -> {
-                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                ?: throw IOException("ไม่สามารถถอดรหัสรูปภาพได้")
+                        MediaFileClassifier.isVideo(entry.name) -> {
+                            // Stream directly from VeraCrypt XTS sectors without temp file or loading whole video into RAM
+                            val reader = session.fileSystem.openFileReader(entry.path)
+                            InMemoryPreviewContent.VideoStream(entry, reader)
+                        }
+                        MediaFileClassifier.isImage(entry.name) -> {
+                            val bytes = session.fileSystem.readFile(entry.path)
+                            val bmp = decodeBitmapSafely(bytes)
+                                ?: throw IOException("ไม่สามารถถอดรหัสรูปภาพ '${entry.name}' ได้")
                             InMemoryPreviewContent.ImagePreview(entry, bmp)
                         }
-                        ext in setOf("txt", "md", "json", "csv", "log", "xml", "yaml", "yml", "ini", "kt", "py") ||
-                            (bytes.size <= 256 * 1024 && looksLikeUtf8Text(bytes)) -> {
-                            InMemoryPreviewContent.TextDocument(
-                                entry = entry,
-                                text = String(bytes, Charsets.UTF_8)
-                            )
-                        }
                         else -> {
-                            val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
-                                .joinToString("") { "%02x".format(it) }
-                            val headHex = bytes.take(64).chunked(16).joinToString("\n") { line ->
-                                line.joinToString(" ") { "%02X".format(it) }
+                            val bytes = session.fileSystem.readFile(entry.path)
+                            val ext = MediaFileClassifier.extensionOf(entry.name)
+                            if (ext in setOf("txt", "md", "json", "csv", "log", "xml", "yaml", "yml", "ini", "kt", "py") ||
+                                (bytes.size <= 256 * 1024 && looksLikeUtf8Text(bytes))
+                            ) {
+                                InMemoryPreviewContent.TextDocument(
+                                    entry = entry,
+                                    text = String(bytes, Charsets.UTF_8)
+                                )
+                            } else {
+                                val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
+                                    .joinToString("") { "%02x".format(it) }
+                                val headHex = bytes.take(64).chunked(16).joinToString("\n") { line ->
+                                    line.joinToString(" ") { "%02X".format(it) }
+                                }
+                                InMemoryPreviewContent.BinarySummary(entry, sha, headHex, bytes)
                             }
-                            InMemoryPreviewContent.BinarySummary(entry, sha, headHex, bytes)
                         }
                     }
                 }
@@ -600,6 +664,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closePreview() {
+        closeActivePreviewReader(_uiState.value.previewContent)
         _uiState.update { it.copy(previewContent = null) }
     }
 
@@ -618,11 +683,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             setBusy(true, "กำลังส่งออก '${entry.name}'...")
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val bytes = session.fileSystem.readFile(entry.path)
-                    ctx.contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
-                        out.write(bytes)
-                        out.flush()
-                    } ?: throw IOException("ไม่สามารถเขียนไฟล์ปลายทางได้")
+                    session.fileSystem.openFileReader(entry.path).use { reader ->
+                        ctx.contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var pos = 0L
+                            while (pos < reader.sizeBytes) {
+                                val read = reader.readAt(pos, buf, 0, buf.size)
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                                pos += read.toLong()
+                            }
+                            out.flush()
+                            SecureBytes.wipe(buf)
+                        } ?: throw IOException("ไม่สามารถเขียนไฟล์ปลายทางได้")
+                    }
                 }
             }.onSuccess {
                 _uiState.update {
@@ -829,6 +903,40 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 DocumentsContract.buildRootsUri(VeraPocketDocumentsProvider.AUTHORITY),
                 null
             )
+        }
+    }
+
+    private fun resolveMediaSafeFileName(uri: Uri, index: Int): String {
+        val baseName = resolveDisplayName(uri).replace(Regex("[/\\\\:*?\"<>|]"), "_")
+        if (baseName.contains('.') && baseName.substringAfterLast('.').length in 1..6) {
+            return baseName
+        }
+        val mime = getApplication<Application>().contentResolver.getType(uri)
+        val ext = mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            ?: when {
+                mime?.startsWith("image/") == true -> "jpg"
+                mime?.startsWith("video/") == true -> "mp4"
+                else -> null
+            }
+        val cleanBase = if (baseName.isBlank() || baseName == "vault.hc") "media_$index" else baseName
+        return if (ext != null) "$cleanBase.$ext" else cleanBase
+    }
+
+    private fun decodeBitmapSafely(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val maxEdge = 3072
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > maxEdge || bounds.outHeight / sampleSize > maxEdge) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun closeActivePreviewReader(content: InMemoryPreviewContent?) {
+        if (content is InMemoryPreviewContent.VideoStream) {
+            runCatching { content.reader.close() }
         }
     }
 

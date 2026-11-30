@@ -78,6 +78,7 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Fixed Unlock Password Dialog**: Dialog closes immediately when tapping Unlock, revealing live loading overlay with Cancel button and visible error banners
-            - **Much Faster Mobile Unlock**: Hardware-accelerated native `HmacSHA512`/`HmacSHA256` PBKDF2 + immediate early-exit in Auto mode (stops waiting for slower hashes as soon as a match is found)
-            - **exFAT + FAT12/16/32 + 5-Layer Anti-Corruption Guard**
+            - **Filtered Photo & Video Multi-Import**: Import Photos Only, Videos Only, or Photos & Videos (up to 50 items at once) with live progress
+            - **In-App Media Filter Chips**: Filter vault contents by All / Photos / Videos / Other
+            - **Full-Screen In-App Photo Viewer & Video Player (Zero Temp Files)**: Pinch-to-zoom photos and stream encrypted MP4/MKV/MOV videos directly from VeraCrypt XTS sectors on-the-fly
+            - **5-Layer Anti-Corruption Guard + exFAT/FAT + Fast Native PBKDF2**

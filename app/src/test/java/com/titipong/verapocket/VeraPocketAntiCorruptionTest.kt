@@ -330,13 +330,62 @@ class VeraPocketAntiCorruptionTest {
                 readOnlyShield = true
             ).use { vol ->
                 val fs = VaultFileSystem.mount(vol)
+                val expected = "อ่านเขียน exFAT จาก VeraCrypt บนคอมพิวเตอร์สำเร็จ!".toByteArray(Charsets.UTF_8)
                 assertEquals(
-                    "อ่านเขียน exFAT จาก VeraCrypt บนคอมพิวเตอร์สำเร็จ!",
+                    String(expected, Charsets.UTF_8),
                     String(fs.readFile("/แฟ้ม_exFAT/ทดสอบ_exfat.txt"), Charsets.UTF_8)
                 )
+                fs.openFileReader("/แฟ้ม_exFAT/ทดสอบ_exfat.txt").use { reader ->
+                    assertEquals(expected.size.toLong(), reader.sizeBytes)
+                    val slice = ByteArray(16)
+                    val read = reader.readAt(10L, slice, 0, 16)
+                    assertEquals(16, read)
+                    assertArrayEquals(expected.copyOfRange(10, 26), slice)
+                }
             }
         } finally {
             tempCopy.delete()
+        }
+    }
+
+    @Test
+    fun testFatRandomAccessVideoStreamingReader() {
+        val journalDir = Files.createTempDirectory("vp_stream_reader").toFile()
+        val containerSize = 2L * 1024L * 1024L
+        val rawBytes = ByteArray(containerSize.toInt())
+        val fastIter = 1000
+
+        GuardedVeraCryptVolume.createContainer(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://video_stream.hc"),
+            totalContainerBytes = containerSize,
+            password = "video-stream-pass".toCharArray(),
+            overrideIterations = fastIter
+        )
+
+        val videoBytes = ByteArray(25_777) { idx -> ((idx * 37 + 11) and 0xFF).toByte() }
+        GuardedVeraCryptVolume.open(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://video_stream.hc"),
+            password = "video-stream-pass".toCharArray(),
+            journalDir = journalDir,
+            readOnlyShield = false,
+            overrideIterations = fastIter
+        ).use { vol ->
+            val fs = VaultFileSystem.mount(vol)
+            fs.writeFile("/clip_01.mp4", videoBytes)
+
+            fs.openFileReader("/clip_01.mp4").use { reader ->
+                assertEquals(videoBytes.size.toLong(), reader.sizeBytes)
+                // Seek near end (simulating MP4 moov atom lookup!)
+                val tail = ByteArray(500)
+                assertEquals(500, reader.readAt(25_277L, tail, 0, 500))
+                assertArrayEquals(videoBytes.copyOfRange(25_277, 25_777), tail)
+                // Seek back across cluster boundary
+                val mid = ByteArray(3333)
+                assertEquals(3333, reader.readAt(1500L, mid, 0, 3333))
+                assertArrayEquals(videoBytes.copyOfRange(1500, 4833), mid)
+                // Read past EOF returns -1
+                assertEquals(-1, reader.readAt(25_777L, tail, 0, 10))
+            }
         }
     }
 

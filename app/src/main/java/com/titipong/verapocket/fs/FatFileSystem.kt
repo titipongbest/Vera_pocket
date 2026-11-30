@@ -343,6 +343,66 @@ class FatFileSystem private constructor(
     }
 
     @Synchronized
+    override fun openFileReader(path: String): VaultFileReader {
+        val normPath = normalizePath(path)
+        val (_, entry) = locateEntry(normPath)
+            ?: throw IOException("ไม่พบไฟล์: $normPath")
+        if (entry.isDirectory) {
+            throw IOException("$normPath เป็นโฟลเดอร์ ไม่ใช่ไฟล์")
+        }
+        val chain = if (entry.sizeBytes > 0L && entry.firstCluster >= 2L) {
+            getClusterChain(entry.firstCluster)
+        } else {
+            emptyList()
+        }
+        val fileLength = entry.sizeBytes
+        val clusSize = clusterSizeBytes
+        return object : VaultFileReader {
+            override val sizeBytes: Long = fileLength
+            private var cachedIdx: Int = -1
+            private var cachedData: ByteArray? = null
+            @Volatile
+            private var closed = false
+
+            @Synchronized
+            override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                if (closed || position < 0L || position >= fileLength) return -1
+                if (size <= 0) return 0
+                val maxToRead = minOf(size.toLong(), fileLength - position).toInt()
+                var totalRead = 0
+                var curPos = position
+                while (totalRead < maxToRead) {
+                    val idx = (curPos / clusSize).toInt()
+                    if (idx >= chain.size) break
+                    val inClusterOff = (curPos % clusSize).toInt()
+                    val data = if (cachedIdx == idx && cachedData != null) {
+                        cachedData!!
+                    } else {
+                        val fresh = readCluster(chain[idx])
+                        cachedData?.let { com.titipong.verapocket.crypto.SecureBytes.wipe(it) }
+                        cachedIdx = idx
+                        cachedData = fresh
+                        fresh
+                    }
+                    val step = minOf(maxToRead - totalRead, clusSize - inClusterOff)
+                    System.arraycopy(data, inClusterOff, buffer, offset + totalRead, step)
+                    totalRead += step
+                    curPos += step.toLong()
+                }
+                return if (totalRead == 0) -1 else totalRead
+            }
+
+            @Synchronized
+            override fun close() {
+                closed = true
+                cachedData?.let { com.titipong.verapocket.crypto.SecureBytes.wipe(it) }
+                cachedData = null
+                cachedIdx = -1
+            }
+        }
+    }
+
+    @Synchronized
     override fun writeFile(path: String, content: ByteArray) {
         val normPath = normalizePath(path)
         require(normPath != "/") { "ไม่สามารถเขียนทับ Root directory ได้" }

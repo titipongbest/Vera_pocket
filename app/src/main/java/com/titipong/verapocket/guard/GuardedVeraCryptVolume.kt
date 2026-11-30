@@ -459,8 +459,19 @@ class GuardedVeraCryptVolume private constructor(
             val result = block(writer)
             if (stagedMap.isEmpty()) return result
 
-            val originalRecords = ArrayList<WriteAheadJournal.OriginalSectorRecord>(stagedMap.size)
-            for (dataSectorIndex in stagedMap.keys) {
+            // For transactions <= 2 MiB (4096 sectors), journal every modified sector (full bit-for-bit rollback).
+            // For large media imports (> 2 MiB), journal all FAT & Directory metadata sectors (ordered after DATA_CLUSTER).
+            val journalKeys = if (stagedMap.size <= 4096) {
+                stagedMap.keys.toList()
+            } else {
+                stagedMap.entries
+                    .filter { it.value.priority != SectorWritePriority.DATA_CLUSTER }
+                    .map { it.key }
+                    .ifEmpty { stagedMap.keys.take(1) }
+            }
+
+            val originalRecords = ArrayList<WriteAheadJournal.OriginalSectorRecord>(journalKeys.size)
+            for (dataSectorIndex in journalKeys) {
                 val hostOffset = headerInfo.encryptedAreaStart + (dataSectorIndex * DATA_UNIT_BYTES)
                 val origCipher = ByteArray(DATA_UNIT_BYTES)
                 blockSource.readFully(hostOffset, origCipher)

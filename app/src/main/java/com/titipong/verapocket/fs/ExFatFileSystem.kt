@@ -168,6 +168,70 @@ class ExFatFileSystem private constructor(
     }
 
     @Synchronized
+    override fun openFileReader(path: String): VaultFileReader {
+        val norm = normalizePath(path)
+        val (_, item) = locateItem(norm) ?: throw IOException("ไม่พบไฟล์: $norm")
+        if (item.entry.isDirectory) throw IOException("$norm เป็นโฟลเดอร์ ไม่ใช่ไฟล์")
+        val fileLength = item.entry.sizeBytes
+        val clusSize = clusterSizeBytes
+        val firstClus = item.entry.firstCluster
+        val contiguous = item.noFatChain
+        val chain = if (!contiguous && fileLength > 0L && firstClus >= 2L) {
+            getFatClusterChain(firstClus)
+        } else {
+            emptyList()
+        }
+        return object : VaultFileReader {
+            override val sizeBytes: Long = fileLength
+            private var cachedCluster: Long = -1L
+            private var cachedData: ByteArray? = null
+            @Volatile
+            private var closed = false
+
+            @Synchronized
+            override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                if (closed || position < 0L || position >= fileLength) return -1
+                if (size <= 0) return 0
+                val maxToRead = minOf(size.toLong(), fileLength - position).toInt()
+                var totalRead = 0
+                var curPos = position
+                while (totalRead < maxToRead) {
+                    val idx = (curPos / clusSize).toInt()
+                    val targetCluster = if (contiguous) {
+                        firstClus + idx.toLong()
+                    } else {
+                        if (idx >= chain.size) break
+                        chain[idx]
+                    }
+                    val inClusterOff = (curPos % clusSize).toInt()
+                    val data = if (cachedCluster == targetCluster && cachedData != null) {
+                        cachedData!!
+                    } else {
+                        val fresh = readCluster(targetCluster)
+                        cachedData?.let { com.titipong.verapocket.crypto.SecureBytes.wipe(it) }
+                        cachedCluster = targetCluster
+                        cachedData = fresh
+                        fresh
+                    }
+                    val step = minOf(maxToRead - totalRead, clusSize - inClusterOff)
+                    System.arraycopy(data, inClusterOff, buffer, offset + totalRead, step)
+                    totalRead += step
+                    curPos += step.toLong()
+                }
+                return if (totalRead == 0) -1 else totalRead
+            }
+
+            @Synchronized
+            override fun close() {
+                closed = true
+                cachedData?.let { com.titipong.verapocket.crypto.SecureBytes.wipe(it) }
+                cachedData = null
+                cachedCluster = -1L
+            }
+        }
+    }
+
+    @Synchronized
     override fun writeFile(path: String, content: ByteArray) {
         val norm = normalizePath(path)
         require(norm != "/") { "ไม่สามารถเขียนทับ Root directory ได้" }
