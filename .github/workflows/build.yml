@@ -78,9 +78,10 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **15x–30x Faster Thumbnails & I/O (`v1.6.0`)**:
-              - **Hardware AES-CE Acceleration**: Bulk native `AES/ECB/NoPadding` XTS encryption & decryption (with 64-bit GF(2¹²⁸) tweak expansion) dramatically speeds up thumbnails, photo/video viewing, and export
-              - **JPEG EXIF 64 KB Fast-Path**: Extracts embedded EXIF thumbnails + orientation from just the first 64 KB of camera photos in milliseconds without decrypting the whole file
-              - **Coalesced Cluster Reads & 64 KB Read-Ahead** on both FAT and exFAT + separate Image/Video concurrency queues
-            - **Animated Multi-Scene Video Thumbnails (RAM-Only)**: Shows frame #1 immediately, then extracts up to 4 scenes (10%, 35%, 60%, 85%) and smoothly crossfades between them on-screen with duration badge & scene dots — zero temp files, auto-wiped on lock
-            - **Post-Export Delete Prompt + Direct Downloads Batch Export + Long-Press Multi-Select + 1-Tap Notification Lock**
+            - **Photo Viewer Swipe Navigation (`v1.7.0`)**: Swipe left/right smoothly to switch photos, pinch-to-zoom, pan when zoomed, double-tap to zoom, and single-tap to show/hide menus (plus EXIF auto-rotation)
+            - **Pro In-App Video Player Gestures**:
+              - **Double-tap Left / Right**: Rewind / Forward 5 seconds (stacks on rapid taps with visual indicator)
+              - **Double-tap Center**: Play / Pause toggle
+              - **Horizontal Drag Scrubbing (Real-Time Preview)**: Slide left/right anywhere on the video to scrub quickly with live real-time video frame updates (`SEEK_CLOSEST_SYNC`) and timestamp/delta HUD
+              - **Single-tap Anywhere**: Toggle top & bottom control bars (with 3.5s auto-hide during playback)
+            - **Hardware AES-CE XTS + EXIF 64 KB Fast Thumbnails + Animated 4-Scene Video Thumbnails + Multi-Select + 1-Tap Notification Lock**

@@ -8,10 +8,17 @@ import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +32,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -33,12 +42,14 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Replay5
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +57,7 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -58,16 +70,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,6 +93,7 @@ import com.titipong.verapocket.fs.VaultFileEntry
 import com.titipong.verapocket.fs.VaultFileReader
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.abs
 
 enum class MediaFilter(val label: String) {
     ALL("ทั้งหมด"),
@@ -202,7 +219,8 @@ private fun MediaImportOptionCard(
 }
 
 /**
- * Full-Screen In-App Photo Viewer with pinch-to-zoom, pan, double-tap zoom, and prev/next navigation.
+ * Full-Screen In-App Photo Viewer with horizontal swipe to switch photos,
+ * pinch-to-zoom, pan when zoomed, double-tap zoom, and tap-to-toggle overlay chrome.
  * Decrypted strictly in RAM — zero plaintext temp files written to disk.
  */
 @Composable
@@ -219,10 +237,16 @@ fun InAppImageViewerOverlay(
 
     var scale by remember(entry.path) { mutableFloatStateOf(1f) }
     var offset by remember(entry.path) { mutableStateOf(Offset.Zero) }
+    var swipeOffsetX by remember(entry.path) { mutableFloatStateOf(0f) }
+    var showControls by remember { mutableStateOf(true) }
 
     val currentIndex = siblingMedia.indexOfFirst { it.path == entry.path }
     val prevItem = if (currentIndex > 0) siblingMedia[currentIndex - 1] else null
     val nextItem = if (currentIndex in 0 until siblingMedia.lastIndex) siblingMedia[currentIndex + 1] else null
+
+    val latestPrev by rememberUpdatedState(prevItem)
+    val latestNext by rememberUpdatedState(nextItem)
+    val latestNavigate by rememberUpdatedState(onNavigateTo)
 
     Surface(
         color = Color.Black,
@@ -233,23 +257,78 @@ fun InAppImageViewerOverlay(
                 .fillMaxSize()
                 .safeDrawingPadding()
         ) {
-            // Zoomable & pannable image canvas
+            // Swipeable (when scale == 1f) + Zoomable & pannable image canvas
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(entry.path) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                            scale = nextScale
-                            offset = if (nextScale > 1f) {
-                                Offset(offset.x + pan.x, offset.y + pan.y)
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var totalSwipeDx = 0f
+                            var totalMove = 0f
+                            var isSwiping = false
+                            var wasMultiTouchOrZoomed = scale > 1.02f
+
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount == 0) break
+
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+
+                                if (pressedCount >= 2 || scale > 1.02f) {
+                                    wasMultiTouchOrZoomed = true
+                                    isSwiping = false
+                                    swipeOffsetX = 0f
+                                    val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
+                                    scale = nextScale
+                                    offset = if (nextScale > 1.02f) {
+                                        Offset(offset.x + panChange.x, offset.y + panChange.y)
+                                    } else {
+                                        Offset.Zero
+                                    }
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                } else {
+                                    totalMove += abs(panChange.x) + abs(panChange.y)
+                                    if (!isSwiping && totalMove > touchSlop && abs(panChange.x) >= abs(panChange.y)) {
+                                        isSwiping = true
+                                    }
+                                    if (isSwiping) {
+                                        totalSwipeDx += panChange.x
+                                        val atBlockedEdge =
+                                            (totalSwipeDx > 0f && latestPrev == null) ||
+                                                (totalSwipeDx < 0f && latestNext == null)
+                                        swipeOffsetX = if (atBlockedEdge) totalSwipeDx * 0.25f else totalSwipeDx
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+
+                            if (isSwiping && !wasMultiTouchOrZoomed && scale <= 1.02f) {
+                                val thresholdPx = (size.width * 0.16f).coerceIn(85f, 180f)
+                                when {
+                                    totalSwipeDx < -thresholdPx && latestNext != null -> {
+                                        swipeOffsetX = 0f
+                                        latestNavigate(latestNext!!)
+                                    }
+                                    totalSwipeDx > thresholdPx && latestPrev != null -> {
+                                        swipeOffsetX = 0f
+                                        latestNavigate(latestPrev!!)
+                                    }
+                                    else -> {
+                                        swipeOffsetX = 0f
+                                    }
+                                }
                             } else {
-                                Offset.Zero
+                                swipeOffsetX = 0f
                             }
                         }
                     }
                     .pointerInput(entry.path) {
                         detectTapGestures(
+                            onTap = { showControls = !showControls },
                             onDoubleTap = {
                                 if (scale > 1.2f) {
                                     scale = 1f
@@ -271,72 +350,84 @@ fun InAppImageViewerOverlay(
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
-                            translationX = offset.x
+                            translationX = offset.x + swipeOffsetX
                             translationY = offset.y
                         }
                 )
             }
 
             // Top overlay bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.65f))
-                    .padding(horizontal = 8.dp, vertical = 8.dp)
-                    .align(Alignment.TopCenter),
-                verticalAlignment = Alignment.CenterVertically
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                IconButton(onClick = onClose) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "ปิด",
-                        tint = Color.White
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = entry.name,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val idxLabel = if (currentIndex >= 0 && siblingMedia.size > 1) {
-                        "รูปที่ ${currentIndex + 1}/${siblingMedia.size} • "
-                    } else {
-                        ""
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.65f))
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "ปิด",
+                            tint = Color.White
+                        )
                     }
-                    Text(
-                        text = "${idxLabel}In-App RAM Viewer (ไม่สร้างไฟล์ชั่วคราว)",
-                        color = Color(0xFF34D399),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-                IconButton(onClick = onOpenExternal) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = "เปิดด้วยแอปภายนอก",
-                        tint = Color.White
-                    )
-                }
-                IconButton(onClick = onExport) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = "ส่งออกไฟล์",
-                        tint = Color.White
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.name,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val idxLabel = if (currentIndex >= 0 && siblingMedia.size > 1) {
+                            "รูปที่ ${currentIndex + 1}/${siblingMedia.size} • "
+                        } else {
+                            ""
+                        }
+                        Text(
+                            text = "${idxLabel}เลื่อนซ้าย-ขวาเปลี่ยนรูป • แตะ 2 ครั้งซูม",
+                            color = Color(0xFF34D399),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = onOpenExternal) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "เปิดด้วยแอปภายนอก",
+                            tint = Color.White
+                        )
+                    }
+                    IconButton(onClick = onExport) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "ส่งออกไฟล์",
+                            tint = Color.White
+                        )
+                    }
                 }
             }
 
             // Prev / Next navigation bar
-            if (prevItem != null || nextItem != null) {
+            AnimatedVisibility(
+                visible = showControls && (prevItem != null || nextItem != null),
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .align(Alignment.BottomCenter),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -348,7 +439,7 @@ fun InAppImageViewerOverlay(
                         Text("ก่อนหน้า", color = if (prevItem != null) Color.White else Color.Gray)
                     }
                     Text(
-                        text = "แตะสองครั้งเพื่อซูม",
+                        text = "เลื่อนซ้าย-ขวาได้",
                         color = Color.LightGray,
                         style = MaterialTheme.typography.labelSmall
                     )
@@ -383,8 +474,28 @@ private class VaultStreamMediaDataSource(
     }
 }
 
+private enum class GestureFeedbackZone {
+    LEFT,
+    CENTER,
+    RIGHT
+}
+
+private data class VideoGestureFeedback(
+    val zone: GestureFeedbackZone,
+    val label: String,
+    val isPlayPause: Boolean = false,
+    val isNowPlaying: Boolean = false,
+    val id: Long = System.nanoTime()
+)
+
 /**
  * Full-Screen In-App Video Player streaming directly from VeraCrypt XTS sectors in RAM.
+ * Supports:
+ * - Single tap anywhere: show/hide top & bottom controls (with auto-hide while playing)
+ * - Double tap left: rewind 5s (stacks on rapid double-taps)
+ * - Double tap right: forward 5s (stacks on rapid double-taps)
+ * - Double tap center: toggle play / pause
+ * - Horizontal drag anywhere: fast real-time scrubbing with live video frame updates
  */
 @Composable
 fun InAppVideoPlayerOverlay(
@@ -411,17 +522,53 @@ fun InAppVideoPlayerOverlay(
     var videoAspectRatio by remember(entry.path) { mutableFloatStateOf(16f / 9f) }
     var playerError by remember(entry.path) { mutableStateOf<String?>(null) }
 
-    // Poll playback position while playing
-    LaunchedEffect(mediaPlayer, isPrepared, isPlaying) {
+    // Controls visibility & auto-hide timer
+    var controlsVisible by remember(entry.path) { mutableStateOf(true) }
+    var controlsInteractTick by remember(entry.path) { mutableIntStateOf(0) }
+
+    // Horizontal drag real-time scrubbing state
+    var isScrubbing by remember(entry.path) { mutableStateOf(false) }
+    var scrubStartPosMs by remember(entry.path) { mutableIntStateOf(0) }
+    var scrubTargetMs by remember(entry.path) { mutableIntStateOf(0) }
+    var isSliderDragging by remember(entry.path) { mutableStateOf(false) }
+    var lastSliderLiveSeekMs by remember(entry.path) { mutableLongStateOf(0L) }
+
+    // Double-tap visual feedback badge state (with rapid-tap accumulation)
+    var gestureFeedback by remember(entry.path) { mutableStateOf<VideoGestureFeedback?>(null) }
+    var cumulativeSkipSec by remember(entry.path) { mutableIntStateOf(0) }
+    var lastSkipZone by remember(entry.path) { mutableStateOf<GestureFeedbackZone?>(null) }
+    var lastSkipAtMs by remember(entry.path) { mutableLongStateOf(0L) }
+
+    // Auto-clear gesture feedback pill after 750 ms
+    LaunchedEffect(gestureFeedback?.id) {
+        val current = gestureFeedback ?: return@LaunchedEffect
+        delay(750L)
+        if (gestureFeedback?.id == current.id) {
+            gestureFeedback = null
+        }
+    }
+
+    // Auto-hide controls after 3.5 seconds while playing
+    LaunchedEffect(controlsVisible, isPlaying, isScrubbing, isSliderDragging, controlsInteractTick) {
+        if (controlsVisible && isPlaying && !isScrubbing && !isSliderDragging && playerError == null) {
+            delay(3500L)
+            controlsVisible = false
+        }
+    }
+
+    // Poll playback position while playing (paused during drag/scrub to prevent flicker)
+    LaunchedEffect(mediaPlayer, isPrepared, isPlaying, isScrubbing, isSliderDragging) {
         while (isPrepared && mediaPlayer != null) {
-            runCatching {
-                val mp = mediaPlayer ?: return@runCatching
-                positionMs = mp.currentPosition.coerceAtLeast(0)
-                if (durationMs <= 0 && mp.duration > 0) {
-                    durationMs = mp.duration
+            if (!isScrubbing && !isSliderDragging) {
+                runCatching {
+                    val mp = mediaPlayer ?: return@runCatching
+                    positionMs = mp.currentPosition.coerceAtLeast(0)
+                    if (durationMs <= 0 && mp.duration > 0) {
+                        durationMs = mp.duration
+                    }
                 }
             }
-            delay(250L)
+            delay(200L)
         }
     }
 
@@ -436,6 +583,34 @@ fun InAppVideoPlayerOverlay(
         }
     }
 
+    fun seekExact(targetMs: Int) {
+        val clamped = targetMs.coerceIn(0, durationMs.coerceAtLeast(0))
+        positionMs = clamped
+        runCatching {
+            mediaPlayer?.seekTo(clamped.toLong(), MediaPlayer.SEEK_CLOSEST)
+        }
+    }
+
+    fun seekLiveKeyframe(targetMs: Int) {
+        val clamped = targetMs.coerceIn(0, durationMs.coerceAtLeast(0))
+        positionMs = clamped
+        runCatching {
+            mediaPlayer?.seekTo(clamped.toLong(), MediaPlayer.SEEK_CLOSEST_SYNC)
+        }
+    }
+
+    fun togglePlayPause() {
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        if (isPlaying) {
+            runCatching { mp.pause() }
+            isPlaying = false
+        } else {
+            runCatching { mp.start() }
+            isPlaying = true
+        }
+    }
+
     Surface(
         color = Color.Black,
         modifier = Modifier.fillMaxSize()
@@ -445,9 +620,115 @@ fun InAppVideoPlayerOverlay(
                 .fillMaxSize()
                 .safeDrawingPadding()
         ) {
-            // Video rendering surface
+            // Video rendering surface + full gesture overlay (tap, double-tap L/C/R, horizontal real-time scrub)
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(entry.path) {
+                        detectTapGestures(
+                            onTap = {
+                                controlsVisible = !controlsVisible
+                                controlsInteractTick++
+                            },
+                            onDoubleTap = { tapOffset ->
+                                if (!isPrepared || mediaPlayer == null) return@detectTapGestures
+                                val third = size.width / 3f
+                                val now = System.currentTimeMillis()
+                                when {
+                                    tapOffset.x < third -> {
+                                        val curPos = runCatching { mediaPlayer?.currentPosition }.getOrNull() ?: positionMs
+                                        val target = (curPos - 5_000).coerceAtLeast(0)
+                                        seekExact(target)
+                                        if (lastSkipZone == GestureFeedbackZone.LEFT && now - lastSkipAtMs < 1100L) {
+                                            cumulativeSkipSec -= 5
+                                        } else {
+                                            cumulativeSkipSec = -5
+                                        }
+                                        lastSkipZone = GestureFeedbackZone.LEFT
+                                        lastSkipAtMs = now
+                                        gestureFeedback = VideoGestureFeedback(
+                                            zone = GestureFeedbackZone.LEFT,
+                                            label = "$cumulativeSkipSec วิ"
+                                        )
+                                    }
+                                    tapOffset.x > third * 2f -> {
+                                        val curPos = runCatching { mediaPlayer?.currentPosition }.getOrNull() ?: positionMs
+                                        val target = (curPos + 5_000).coerceAtMost(durationMs)
+                                        seekExact(target)
+                                        if (lastSkipZone == GestureFeedbackZone.RIGHT && now - lastSkipAtMs < 1100L) {
+                                            cumulativeSkipSec += 5
+                                        } else {
+                                            cumulativeSkipSec = 5
+                                        }
+                                        lastSkipZone = GestureFeedbackZone.RIGHT
+                                        lastSkipAtMs = now
+                                        gestureFeedback = VideoGestureFeedback(
+                                            zone = GestureFeedbackZone.RIGHT,
+                                            label = "+$cumulativeSkipSec วิ"
+                                        )
+                                    }
+                                    else -> {
+                                        togglePlayPause()
+                                        gestureFeedback = VideoGestureFeedback(
+                                            zone = GestureFeedbackZone.CENTER,
+                                            label = if (isPlaying) "เล่นต่อ" else "หยุดชั่วคราว",
+                                            isPlayPause = true,
+                                            isNowPlaying = isPlaying
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(entry.path) {
+                        var accumulatedPx = 0f
+                        var lastSeekWallMs = 0L
+                        var lastSeekVideoMs = 0
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                if (!isPrepared || durationMs <= 0) return@detectHorizontalDragGestures
+                                val cur = runCatching { mediaPlayer?.currentPosition }.getOrNull() ?: positionMs
+                                accumulatedPx = 0f
+                                scrubStartPosMs = cur.coerceIn(0, durationMs)
+                                scrubTargetMs = scrubStartPosMs
+                                lastSeekWallMs = 0L
+                                lastSeekVideoMs = scrubStartPosMs
+                                isScrubbing = true
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                if (!isScrubbing || !isPrepared || durationMs <= 0) return@detectHorizontalDragGestures
+                                change.consume()
+                                accumulatedPx += dragAmount
+                                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                // Full screen width drag scrubs 15s (short clips) up to 120s (long videos)
+                                val fullSweepMs = (durationMs.toFloat() * 0.6f).coerceIn(15_000f, 120_000f)
+                                val deltaMs = ((accumulatedPx / widthPx) * fullSweepMs).toInt()
+                                val target = (scrubStartPosMs + deltaMs).coerceIn(0, durationMs)
+                                scrubTargetMs = target
+                                positionMs = target
+
+                                // Live keyframe seek every ~100ms so the video frame updates in real time!
+                                val now = System.currentTimeMillis()
+                                if (now - lastSeekWallMs >= 100L && abs(target - lastSeekVideoMs) >= 250) {
+                                    lastSeekWallMs = now
+                                    lastSeekVideoMs = target
+                                    seekLiveKeyframe(target)
+                                }
+                            },
+                            onDragEnd = {
+                                if (isScrubbing) {
+                                    seekExact(scrubTargetMs)
+                                    isScrubbing = false
+                                }
+                            },
+                            onDragCancel = {
+                                if (isScrubbing) {
+                                    seekExact(scrubTargetMs)
+                                    isScrubbing = false
+                                }
+                            }
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 AndroidView(
@@ -486,16 +767,19 @@ fun InAppVideoPlayerOverlay(
                                         mp.setOnCompletionListener {
                                             isPlaying = false
                                             positionMs = durationMs
+                                            controlsVisible = true
                                         }
                                         mp.setOnErrorListener { _, what, extra ->
                                             playerError = "ไม่สามารถเล่นวิดีโอนี้ได้ในตัวเล่นพื้นฐาน (Codec $what/$extra)"
                                             isPrepared = false
                                             isPlaying = false
+                                            controlsVisible = true
                                             true
                                         }
                                         mp.prepareAsync()
                                     }.onFailure { err ->
                                         playerError = "เปิดสตรีมวิดีโอไม่สำเร็จ: ${err.message}"
+                                        controlsVisible = true
                                     }
                                 }
 
@@ -505,7 +789,7 @@ fun InAppVideoPlayerOverlay(
                                     height: Int
                                 ) = Unit
 
-                                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
                                     runCatching {
                                         mediaPlayer?.stop()
                                         mediaPlayer?.release()
@@ -514,7 +798,7 @@ fun InAppVideoPlayerOverlay(
                                     return true
                                 }
 
-                                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                                override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
                             }
                         }
                     },
@@ -558,175 +842,284 @@ fun InAppVideoPlayerOverlay(
                 }
             }
 
-            // Top overlay bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .padding(horizontal = 8.dp, vertical = 8.dp)
-                    .align(Alignment.TopCenter),
-                verticalAlignment = Alignment.CenterVertically
+            // Real-time horizontal scrub HUD overlay
+            AnimatedVisibility(
+                visible = isScrubbing && durationMs > 0,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center)
             ) {
-                IconButton(onClick = onClose) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "ปิด",
-                        tint = Color.White
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = entry.name,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "In-App Video Player • On-the-fly XTS (ไม่สร้างไฟล์ชั่วคราว)",
-                        color = Color(0xFF34D399),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        isMuted = !isMuted
-                        val vol = if (isMuted) 0f else 1f
-                        runCatching { mediaPlayer?.setVolume(vol, vol) }
-                    }
+                val deltaSec = (scrubTargetMs - scrubStartPosMs) / 1000
+                val deltaText = if (deltaSec >= 0) "+${deltaSec} วิ" else "${deltaSec} วิ"
+                val progress = (scrubTargetMs.toFloat() / durationMs.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                Surface(
+                    color = Color.Black.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(14.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = "เปิด/ปิดเสียง",
-                        tint = Color.White
-                    )
-                }
-                IconButton(onClick = onOpenExternal) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = "เปิดด้วยแอปภายนอก",
-                        tint = Color.White
-                    )
-                }
-                IconButton(onClick = onExport) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = "ส่งออกวิดีโอ",
-                        tint = Color.White
-                    )
+                    Column(
+                        modifier = Modifier
+                            .width(196.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "${formatDurationMs(scrubTargetMs)} / ${formatDurationMs(durationMs)}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = deltaText,
+                            color = if (deltaSec >= 0) Color(0xFF34D399) else Color(0xFFFBBF24),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = Color(0xFF34D399),
+                            trackColor = Color.White.copy(alpha = 0.25f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+                    }
                 }
             }
 
-            // Bottom playback controls
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.75f))
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .align(Alignment.BottomCenter)
-            ) {
-                val safeDuration = durationMs.coerceAtLeast(1)
-                Slider(
-                    value = positionMs.coerceIn(0, safeDuration).toFloat(),
-                    onValueChange = { target ->
-                        positionMs = target.toInt()
-                        runCatching { mediaPlayer?.seekTo(positionMs) }
-                    },
-                    valueRange = 0f..safeDuration.toFloat(),
-                    enabled = isPrepared && durationMs > 0,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color(0xFF34D399),
-                        activeTrackColor = Color(0xFF34D399)
-                    )
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = formatDurationMs(positionMs),
-                        color = Color.LightGray,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                    Text(
-                        text = formatDurationMs(durationMs),
-                        color = Color.LightGray,
-                        style = MaterialTheme.typography.labelSmall
-                    )
+            // Double-tap feedback pill (Left -5s / Center Play-Pause / Right +5s)
+            val fb = gestureFeedback
+            if (fb != null && !isScrubbing) {
+                val alignment = when (fb.zone) {
+                    GestureFeedbackZone.LEFT -> Alignment.CenterStart
+                    GestureFeedbackZone.CENTER -> Alignment.Center
+                    GestureFeedbackZone.RIGHT -> Alignment.CenterEnd
                 }
+                Box(
+                    modifier = Modifier
+                        .align(alignment)
+                        .padding(horizontal = 28.dp)
+                ) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.72f),
+                        shape = if (fb.isPlayPause) CircleShape else RoundedCornerShape(24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    fb.isPlayPause && fb.isNowPlaying -> Icons.Default.PlayArrow
+                                    fb.isPlayPause -> Icons.Default.Pause
+                                    fb.zone == GestureFeedbackZone.LEFT -> Icons.Default.FastRewind
+                                    else -> Icons.Default.FastForward
+                                },
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Text(
+                                text = fb.label,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
 
-                Spacer(Modifier.height(6.dp))
-
+            // Top overlay bar (toggled on single tap)
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.7f))
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = { prevVideo?.let(onNavigateTo) },
-                        enabled = prevVideo != null
-                    ) {
+                    IconButton(onClick = onClose) {
                         Icon(
-                            Icons.Default.ChevronLeft,
-                            contentDescription = "วิดีโอก่อนหน้า",
-                            tint = if (prevVideo != null) Color.White else Color.DarkGray
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "ปิด",
+                            tint = Color.White
                         )
                     }
-
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.name,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "แตะ 2 ครั้งซ้าย/กลาง/ขวา • รูดซ้าย-ขวาเพื่อกรอ",
+                            color = Color(0xFF34D399),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     IconButton(
                         onClick = {
-                            val next = (positionMs - 10_000).coerceAtLeast(0)
-                            positionMs = next
-                            runCatching { mediaPlayer?.seekTo(next) }
-                        },
-                        enabled = isPrepared
+                            controlsInteractTick++
+                            isMuted = !isMuted
+                            val vol = if (isMuted) 0f else 1f
+                            runCatching { mediaPlayer?.setVolume(vol, vol) }
+                        }
                     ) {
-                        Icon(Icons.Default.Replay10, contentDescription = "ถอยหลัง 10 วิ", tint = Color.White)
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "เปิด/ปิดเสียง",
+                            tint = Color.White
+                        )
                     }
+                    IconButton(onClick = onOpenExternal) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "เปิดด้วยแอปภายนอก",
+                            tint = Color.White
+                        )
+                    }
+                    IconButton(onClick = onExport) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "ส่งออกวิดีโอ",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
 
-                    FilledIconButton(
-                        onClick = {
-                            val mp = mediaPlayer ?: return@FilledIconButton
-                            if (isPlaying) {
-                                runCatching { mp.pause() }
-                                isPlaying = false
-                            } else {
-                                runCatching { mp.start() }
-                                isPlaying = true
+            // Bottom playback controls (toggled on single tap)
+            AnimatedVisibility(
+                visible = controlsVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.75f))
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    val safeDuration = durationMs.coerceAtLeast(1)
+                    Slider(
+                        value = positionMs.coerceIn(0, safeDuration).toFloat(),
+                        onValueChange = { target ->
+                            isSliderDragging = true
+                            controlsInteractTick++
+                            val targetInt = target.toInt()
+                            positionMs = targetInt
+                            val now = System.currentTimeMillis()
+                            if (now - lastSliderLiveSeekMs >= 100L) {
+                                lastSliderLiveSeekMs = now
+                                seekLiveKeyframe(targetInt)
                             }
                         },
-                        enabled = isPrepared,
-                        modifier = Modifier.size(52.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "เล่น/หยุดชั่วคราว",
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = {
-                            val next = (positionMs + 10_000).coerceAtMost(durationMs)
-                            positionMs = next
-                            runCatching { mediaPlayer?.seekTo(next) }
+                        onValueChangeFinished = {
+                            seekExact(positionMs)
+                            isSliderDragging = false
+                            controlsInteractTick++
                         },
-                        enabled = isPrepared
+                        valueRange = 0f..safeDuration.toFloat(),
+                        enabled = isPrepared && durationMs > 0,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(0xFF34D399),
+                            activeTrackColor = Color(0xFF34D399)
+                        )
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Default.Forward10, contentDescription = "เดินหน้า 10 วิ", tint = Color.White)
+                        Text(
+                            text = formatDurationMs(positionMs),
+                            color = Color.LightGray,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        Text(
+                            text = formatDurationMs(durationMs),
+                            color = Color.LightGray,
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     }
 
-                    IconButton(
-                        onClick = { nextVideo?.let(onNavigateTo) },
-                        enabled = nextVideo != null
+                    Spacer(Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            Icons.Default.ChevronRight,
-                            contentDescription = "วิดีโอถัดไป",
-                            tint = if (nextVideo != null) Color.White else Color.DarkGray
-                        )
+                        IconButton(
+                            onClick = { prevVideo?.let(onNavigateTo) },
+                            enabled = prevVideo != null
+                        ) {
+                            Icon(
+                                Icons.Default.ChevronLeft,
+                                contentDescription = "วิดีโอก่อนหน้า",
+                                tint = if (prevVideo != null) Color.White else Color.DarkGray
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                controlsInteractTick++
+                                seekExact((positionMs - 5_000).coerceAtLeast(0))
+                            },
+                            enabled = isPrepared
+                        ) {
+                            Icon(Icons.Default.Replay5, contentDescription = "ถอยหลัง 5 วิ", tint = Color.White)
+                        }
+
+                        FilledIconButton(
+                            onClick = {
+                                controlsInteractTick++
+                                togglePlayPause()
+                            },
+                            enabled = isPrepared,
+                            modifier = Modifier.size(52.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "เล่น/หยุดชั่วคราว",
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                controlsInteractTick++
+                                seekExact((positionMs + 5_000).coerceAtMost(durationMs))
+                            },
+                            enabled = isPrepared
+                        ) {
+                            Icon(Icons.Default.Forward5, contentDescription = "เดินหน้า 5 วิ", tint = Color.White)
+                        }
+
+                        IconButton(
+                            onClick = { nextVideo?.let(onNavigateTo) },
+                            enabled = nextVideo != null
+                        ) {
+                            Icon(
+                                Icons.Default.ChevronRight,
+                                contentDescription = "วิดีโอถัดไป",
+                                tint = if (nextVideo != null) Color.White else Color.DarkGray
+                            )
+                        }
                     }
                 }
             }

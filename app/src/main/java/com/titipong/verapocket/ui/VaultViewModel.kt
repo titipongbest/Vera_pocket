@@ -652,10 +652,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val session = VaultSessionManager.activeSession.value ?: return
+        val switchingPhoto = _uiState.value.previewContent is InMemoryPreviewContent.ImagePreview &&
+            MediaFileClassifier.isImage(entry.name)
         closeActivePreviewReader(_uiState.value.previewContent)
 
         viewModelScope.launch {
-            setBusy(true, "กำลังเปิด '${entry.name}' ในแอป (Zero Temp File)...")
+            if (!switchingPhoto) {
+                setBusy(true, "กำลังเปิด '${entry.name}' ในแอป (Zero Temp File)...")
+            }
             runCatching {
                 withContext(Dispatchers.IO) {
                     when {
@@ -1541,7 +1545,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             sampleSize *= 2
         }
         val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        val orientation = runCatching {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+        val degrees = when (orientation) {
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> return decoded
+        }
+        val matrix = android.graphics.Matrix().apply { postRotate(degrees) }
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (rotated != decoded) decoded.recycle()
+        return rotated
     }
 
     private fun closeActivePreviewReader(content: InMemoryPreviewContent?) {
