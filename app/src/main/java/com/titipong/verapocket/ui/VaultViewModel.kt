@@ -1,16 +1,23 @@
 package com.titipong.verapocket.ui
 
+import android.Manifest
 import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -69,6 +76,7 @@ data class VaultUiState(
     val recentContainers: List<RecentContainerItem> = emptyList(),
     val flagSecureEnabled: Boolean = true,
     val autoLockScreenOff: Boolean = true,
+    val notificationPermissionGranted: Boolean = true,
     val selectedUnlockUri: Uri? = null,
     val selectedUnlockName: String = "",
     val isBusy: Boolean = false,
@@ -88,7 +96,9 @@ data class VaultUiState(
     val previewContent: InMemoryPreviewContent? = null,
     val pendingExportEntry: VaultFileEntry? = null,
     val selectedPaths: Set<String> = emptySet(),
-    val pendingBatchExportPaths: List<String> = emptyList()
+    val pendingBatchExportPaths: List<String> = emptyList(),
+    val postExportDeletePromptPaths: List<String> = emptyList(),
+    val postExportSummary: String = ""
 )
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
@@ -117,7 +127,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             showHealthDialog = false,
                             previewContent = null,
                             selectedPaths = emptySet(),
-                            pendingBatchExportPaths = emptyList()
+                            pendingBatchExportPaths = emptyList(),
+                            postExportDeletePromptPaths = emptyList(),
+                            postExportSummary = ""
                         )
                     }
                     refreshHomeState()
@@ -134,9 +146,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 recentContainers = VaultSessionManager.loadRecentContainers(ctx),
                 flagSecureEnabled = VaultSessionManager.isFlagSecureEnabled(ctx),
-                autoLockScreenOff = VaultSessionManager.isAutoLockOnScreenOff(ctx)
+                autoLockScreenOff = VaultSessionManager.isAutoLockOnScreenOff(ctx),
+                notificationPermissionGranted = isNotificationPermissionGranted(ctx)
             )
         }
+    }
+
+    fun refreshNotificationPermission() {
+        val granted = isNotificationPermissionGranted(getApplication())
+        _uiState.update { it.copy(notificationPermissionGranted = granted) }
+    }
+
+    private fun isNotificationPermissionGranted(context: Context): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
     }
 
     fun clearMessages() {
@@ -749,7 +775,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onSuccess {
                 _uiState.update {
-                    it.copy(isBusy = false, statusBanner = "ส่งออก '${entry.name}' สำเร็จ")
+                    it.copy(
+                        isBusy = false,
+                        statusBanner = "ส่งออก '${entry.name}' สำเร็จ",
+                        postExportDeletePromptPaths = listOf(entry.path),
+                        postExportSummary = "ส่งออก '${entry.name}' สำเร็จแล้ว"
+                    )
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, errorMessage = err.message) }
@@ -789,6 +820,145 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val paths = _uiState.value.selectedPaths.toList()
         if (paths.isEmpty()) return
         _uiState.update { it.copy(pendingBatchExportPaths = paths) }
+    }
+
+    /**
+     * Direct Scoped Storage export to `Downloads` or `Downloads/<subFolder>` on Android 10+ (API 29+).
+     * Completely bypasses Android 11+'s `OpenDocumentTree` restriction that blocks picking Root or Downloads!
+     */
+    fun exportSelectedToDownloads(subFolder: String? = "VeraPocket") {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            requestBatchExport()
+            return
+        }
+        val paths = _uiState.value.selectedPaths.toList()
+        if (paths.isEmpty()) return
+        val session = VaultSessionManager.activeSession.value ?: return
+        val ctx = getApplication<Application>()
+        val entriesByPath = _uiState.value.directoryEntries.associateBy { it.path }
+        val selectedEntries = paths.mapNotNull { entriesByPath[it] }
+        if (selectedEntries.isEmpty()) return
+
+        val baseRelDir = if (subFolder.isNullOrBlank()) {
+            Environment.DIRECTORY_DOWNLOADS
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS}/$subFolder"
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "กำลังเตรียมส่งออกไปที่ $baseRelDir...",
+                    createProgress = 0.02f,
+                    errorMessage = null
+                )
+            }
+
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    data class ExportTask(val vaultPath: String, val relativeSegments: List<String>, val fileName: String)
+                    val fileTasks = ArrayList<ExportTask>()
+
+                    fun collect(entry: VaultFileEntry, parentSegments: List<String>) {
+                        if (entry.isDirectory) {
+                            val dirSegments = parentSegments + entry.name
+                            val children = session.fileSystem.listDirectory(entry.path)
+                            for (child in children) {
+                                collect(child, dirSegments)
+                            }
+                        } else {
+                            fileTasks.add(ExportTask(entry.path, parentSegments, entry.name))
+                        }
+                    }
+
+                    for (entry in selectedEntries) {
+                        collect(entry, emptyList())
+                    }
+
+                    if (fileTasks.isEmpty()) {
+                        throw IOException("ไม่พบไฟล์ภายในรายการที่เลือก (โฟลเดอร์ว่าง)")
+                    }
+
+                    val resolver = ctx.contentResolver
+                    val total = fileTasks.size
+                    val buf = ByteArray(64 * 1024)
+                    try {
+                        for ((idx, task) in fileTasks.withIndex()) {
+                            _uiState.update {
+                                it.copy(
+                                    busyMessage = "กำลังส่งออก (${idx + 1}/$total): ${task.fileName}",
+                                    createProgress = idx.toFloat() / total.toFloat()
+                                )
+                            }
+                            val relPath = if (task.relativeSegments.isEmpty()) {
+                                baseRelDir
+                            } else {
+                                "$baseRelDir/${task.relativeSegments.joinToString("/")}"
+                            }
+                            val mime = VaultExternalFileProvider.guessMimeType(task.fileName)
+                            val values = ContentValues().apply {
+                                put(MediaStore.MediaColumns.DISPLAY_NAME, task.fileName)
+                                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                            }
+                            val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                ?: throw IOException("ไม่สามารถสร้างไฟล์ '${task.fileName}' ใน $relPath ได้")
+
+                            try {
+                                session.fileSystem.openFileReader(task.vaultPath).use { reader ->
+                                    resolver.openOutputStream(itemUri, "w")?.use { out ->
+                                        var pos = 0L
+                                        while (pos < reader.sizeBytes) {
+                                            val read = reader.readAt(pos, buf, 0, buf.size)
+                                            if (read <= 0) break
+                                            out.write(buf, 0, read)
+                                            pos += read.toLong()
+                                        }
+                                        out.flush()
+                                    } ?: throw IOException("ไม่สามารถเปิดสตรีมเขียน '${task.fileName}' ได้")
+                                }
+                                val doneValues = ContentValues().apply {
+                                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                }
+                                resolver.update(itemUri, doneValues, null, null)
+                            } catch (writeErr: Throwable) {
+                                runCatching { resolver.delete(itemUri, null, null) }
+                                throw writeErr
+                            }
+
+                            _uiState.update {
+                                it.copy(createProgress = (idx + 1).toFloat() / total.toFloat())
+                            }
+                        }
+                    } finally {
+                        SecureBytes.wipe(buf)
+                    }
+                    fileTasks.size
+                }
+            }.onSuccess { fileCount ->
+                val msg = "ส่งออกสำเร็จ $fileCount ไฟล์ไปยังโฟลเดอร์ $baseRelDir แล้ว"
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        selectedPaths = emptySet(),
+                        statusBanner = msg,
+                        postExportDeletePromptPaths = selectedEntries.map { e -> e.path },
+                        postExportSummary = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        errorMessage = "ส่งออกไม่สำเร็จ: ${err.message}"
+                    )
+                }
+            }
+        }
     }
 
     fun completeBatchExport(treeUri: Uri?) {
@@ -906,7 +1076,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         isBusy = false,
                         createProgress = null,
                         selectedPaths = emptySet(),
-                        statusBanner = msg
+                        statusBanner = msg,
+                        postExportDeletePromptPaths = selectedEntries.map { e -> e.path },
+                        postExportSummary = msg
                     )
                 }
             }.onFailure { err ->
@@ -915,6 +1087,83 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         isBusy = false,
                         createProgress = null,
                         errorMessage = "ส่งออกไม่สำเร็จ: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissPostExportDeletePrompt() {
+        _uiState.update {
+            it.copy(postExportDeletePromptPaths = emptyList(), postExportSummary = "")
+        }
+    }
+
+    fun confirmDeleteAfterExport() {
+        val paths = _uiState.value.postExportDeletePromptPaths
+        _uiState.update {
+            it.copy(postExportDeletePromptPaths = emptyList(), postExportSummary = "")
+        }
+        if (paths.isEmpty()) return
+        val session = VaultSessionManager.activeSession.value ?: return
+        val base = _uiState.value.currentPath
+        closePreview()
+
+        viewModelScope.launch {
+            val total = paths.size
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "กำลังลบไฟล์ต้นฉบับในตู้ (1/$total)...",
+                    createProgress = 0.02f,
+                    errorMessage = null
+                )
+            }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val wasReadOnly = session.volume.getShieldStatus().isReadOnlyShieldActive
+                    if (wasReadOnly) {
+                        session.volume.setReadOnlyShield(false)
+                    }
+                    try {
+                        var deleted = 0
+                        for ((idx, path) in paths.withIndex()) {
+                            val name = path.substringAfterLast('/')
+                            _uiState.update {
+                                it.copy(
+                                    busyMessage = "กำลังลบไฟล์ต้นฉบับ (${idx + 1}/$total): $name",
+                                    createProgress = idx.toFloat() / total.toFloat()
+                                )
+                            }
+                            session.fileSystem.deleteRecursive(path)
+                            deleted++
+                            _uiState.update {
+                                it.copy(createProgress = (idx + 1).toFloat() / total.toFloat())
+                            }
+                        }
+                        deleted
+                    } finally {
+                        if (wasReadOnly) {
+                            runCatching { session.volume.setReadOnlyShield(true) }
+                        }
+                    }
+                }
+            }.onSuccess { count ->
+                refreshUnlockedDirectory(base)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        statusBanner = "ส่งออกและลบไฟล์ต้นฉบับในตู้แล้ว ($count รายการ)"
+                    )
+                }
+            }.onFailure { err ->
+                refreshUnlockedDirectory(base)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        errorMessage = "ส่งออกแล้ว แต่ลบไฟล์ในตู้ไม่สำเร็จ: ${err.message}"
                     )
                 }
             }

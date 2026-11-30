@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Permission result handled gracefully; notification will display once granted
+        viewModel.refreshNotificationPermission()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,6 +53,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshNotificationPermission()
     }
 
     override fun onNewIntent(intent: Intent) {

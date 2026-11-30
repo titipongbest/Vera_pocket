@@ -436,19 +436,11 @@ private fun VaultHubScreen(
                             )
                         }
                         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                            val localCtx = androidx.compose.ui.platform.LocalContext.current
-                            var notifGranted by remember {
-                                mutableStateOf(
-                                    androidx.core.content.ContextCompat.checkSelfPermission(
-                                        localCtx,
-                                        android.Manifest.permission.POST_NOTIFICATIONS
-                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                )
-                            }
+                            val notifGranted = state.notificationPermissionGranted
                             val notifPermLauncher = rememberLauncherForActivityResult(
                                 contract = ActivityResultContracts.RequestPermission()
-                            ) { granted ->
-                                notifGranted = granted
+                            ) { _ ->
+                                viewModel.refreshNotificationPermission()
                             }
                             HorizontalDivider(Modifier.padding(vertical = 8.dp))
                             Row(
@@ -1027,6 +1019,7 @@ private fun VaultExplorerScreen(
     var showNewNoteDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
+    var showBatchExportTargetDialog by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
 
     val importVisualMediaLauncher = rememberLauncherForActivityResult(
@@ -1185,7 +1178,13 @@ private fun VaultExplorerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
-                            onClick = viewModel::requestBatchExport,
+                            onClick = {
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                    showBatchExportTargetDialog = true
+                                } else {
+                                    viewModel.requestBatchExport()
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
                         ) {
@@ -1630,6 +1629,92 @@ private fun VaultExplorerScreen(
         )
     }
 
+    if (showBatchExportTargetDialog && state.selectedPaths.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBatchExportTargetDialog = false },
+            title = {
+                Text(
+                    "เลือกปลายทางส่งออก (${state.selectedPaths.size} รายการ)",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            showBatchExportTargetDialog = false
+                            viewModel.exportSelectedToDownloads("VeraPocket")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Downloads/VeraPocket (แนะนำ)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showBatchExportTargetDialog = false
+                            viewModel.exportSelectedToDownloads(null)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Downloads (โฟลเดอร์หลัก)")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showBatchExportTargetDialog = false
+                            viewModel.requestBatchExport()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("เลือกโฟลเดอร์อื่นเอง...")
+                    }
+                    Text(
+                        text = "หมายเหตุ: Android 11+ บล็อกการเลือกหน้าแรกของเครื่อง/Downloads ผ่านตัวเลือกโฟลเดอร์ระบบ ปุ่ม Downloads ด้านบนจึงช่วยให้ส่งออกได้ทันทีไม่ติดบล็อก",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showBatchExportTargetDialog = false }) { Text("ยกเลิก") }
+            }
+        )
+    }
+
+    if (state.postExportDeletePromptPaths.isNotEmpty()) {
+        val count = state.postExportDeletePromptPaths.size
+        AlertDialog(
+            onDismissRequest = viewModel::dismissPostExportDeletePrompt,
+            title = { Text("ส่งออกสำเร็จแล้ว", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "${state.postExportSummary}\n\nต้องการลบไฟล์ต้นฉบับ ($count รายการ) ออกจากตู้คอนเทนเนอร์ด้วยหรือไม่?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmDeleteAfterExport,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("ลบออกจากตู้")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissPostExportDeletePrompt) {
+                    Text("เก็บไว้ในตู้")
+                }
+            }
+        )
+    }
+
     if (state.showHealthDialog && state.shieldStatus != null && state.healthReport != null) {
         HealthInspectorDialog(
             shield = state.shieldStatus,
@@ -1887,25 +1972,35 @@ private fun MoveDestinationDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (browsePath != "/") {
-                        TextButton(
-                            onClick = {
-                                browsePath = browsePath.substringBeforeLast('/').ifEmpty { "/" }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (browsePath != "/") {
+                            TextButton(
+                                onClick = {
+                                    browsePath = browsePath.substringBeforeLast('/').ifEmpty { "/" }
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Text("ขึ้นบน")
                             }
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("ขึ้นโฟลเดอร์บน")
+                            TextButton(
+                                onClick = { browsePath = "/" },
+                                contentPadding = PaddingValues(horizontal = 6.dp)
+                            ) {
+                                Text("Root (/)")
+                            }
                         }
-                    } else {
-                        Spacer(Modifier.width(1.dp))
                     }
 
-                    TextButton(onClick = { showCreateSubfolder = true }) {
+                    TextButton(
+                        onClick = { showCreateSubfolder = true },
+                        contentPadding = PaddingValues(horizontal = 6.dp)
+                    ) {
                         Icon(
                             Icons.Default.CreateNewFolder,
                             contentDescription = null,
@@ -2020,7 +2115,13 @@ private fun MoveDestinationDialog(
                 onClick = { onConfirmMove(browsePath) },
                 enabled = !isSameAsSource
             ) {
-                Text(if (isSameAsSource) "อยู่โฟลเดอร์นี้อยู่แล้ว" else "ย้ายมาที่นี่")
+                Text(
+                    when {
+                        isSameAsSource -> "อยู่โฟลเดอร์นี้อยู่แล้ว"
+                        browsePath == "/" -> "ย้ายไป Root (/)"
+                        else -> "ย้ายมาที่นี่"
+                    }
+                )
             }
         },
         dismissButton = {

@@ -78,6 +78,7 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Direct Photo & Video Picker (`v1.4.2`)**: Tapping **"นำเข้ารูป / วิดีโอ"** opens the Photo & Video multi-picker immediately without an extra confirmation dialog
-            - **UI Polish & Edge-to-Edge Fixes**: Non-clipping Home buttons, collapsible 5-Layer Guard card, slim `Root (/)` bar, and proper bottom navigation bar padding for multi-select actions
-            - **Long-Press Multi-Select (Export / Move / Delete) + RAM-Only Thumbnails + Zero-Temp-File External Apps + 1-Tap Lock from Notification**
+            - **Fixed Notification Permission Sync (`v1.5.0`)**: Home screen notification status now updates immediately after granting permission on startup or returning from Settings
+            - **Post-Export Vault Delete Prompt**: After exporting single or multiple files successfully, asks whether to keep or delete the original file(s) from the vault (even works safely when Read-Only Shield is active by temporarily unlocking and re-locking Shield)
+            - **Fixed Multi-Select Export Root/Downloads Restriction**: Added direct Scoped Storage export to `Downloads/VeraPocket` and `Downloads` (bypassing Android 11+'s SAF root/Downloads block) plus custom folder option, and added 1-tap `Root (/)` button in the in-vault Move dialog
+            - **Direct Photo & Video Picker + Long-Press Multi-Select + RAM-Only Thumbnails + Zero-Temp-File External Apps**
