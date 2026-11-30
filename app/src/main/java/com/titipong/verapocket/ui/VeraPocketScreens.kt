@@ -1280,7 +1280,11 @@ private fun VaultExplorerScreen(
             } else {
                 TopAppBar(
                     title = {
-                        Column {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 4.dp)
+                        ) {
                             Text(
                                 text = state.activeVaultName,
                                 style = MaterialTheme.typography.titleMedium,
@@ -1298,30 +1302,6 @@ private fun VaultExplorerScreen(
                         }
                     },
                     actions = {
-                        AssistChip(
-                            onClick = { viewModel.toggleReadOnlyShield(!isReadOnly) },
-                            label = {
-                                Text(
-                                    text = if (isReadOnly) "Read-Only" else "Safe Write",
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (isReadOnly) Icons.Default.Shield else Icons.Default.Edit,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            colors = AssistChipDefaults.assistChipColors(
-                                containerColor = if (isReadOnly) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)
-                                }
-                            )
-                        )
                         IconButton(
                             onClick = { isSearchVisible = true },
                             modifier = Modifier.size(40.dp)
@@ -1528,7 +1508,7 @@ private fun VaultExplorerScreen(
                 }
             }
 
-            // Slim Breadcrumb bar
+            // Slim Breadcrumb bar + compact Read-Only / Safe Write toggle pill on the right
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 modifier = Modifier.fillMaxWidth()
@@ -1536,41 +1516,94 @@ private fun VaultExplorerScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Root (/)",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable { viewModel.navigateToDirectory("/") }
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                    val segments = state.currentPath.trim('/').split('/').filter { it.isNotEmpty() }
-                    var running = ""
-                    for (seg in segments) {
-                        running += "/$seg"
-                        val target = running
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "/",
+                            text = "Root (/)",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 2.dp)
-                        )
-                        Text(
-                            text = seg,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable { viewModel.navigateToDirectory(target) }
+                                .clickable { viewModel.navigateToDirectory("/") }
                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                         )
+                        val segments = state.currentPath.trim('/').split('/').filter { it.isNotEmpty() }
+                        var running = ""
+                        for (seg in segments) {
+                            running += "/$seg"
+                            val target = running
+                            Text(
+                                text = "/",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 2.dp)
+                            )
+                            Text(
+                                text = seg,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable { viewModel.navigateToDirectory(target) }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        onClick = { viewModel.toggleReadOnlyShield(!isReadOnly) },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isReadOnly) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isReadOnly) {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                            } else {
+                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                            }
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isReadOnly) Icons.Default.Shield else Icons.Default.Edit,
+                                contentDescription = null,
+                                tint = if (isReadOnly) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isReadOnly) "Read-Only" else "Safe Write",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isReadOnly) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                },
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }

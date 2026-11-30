@@ -78,6 +78,6 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Built-in In-App Custom Folder Export (`v2.1.0`)**: Choosing **"เลือกโฟลเดอร์อื่นเอง..."** for both single-file and batch export now opens VeraPocket's built-in folder picker (supports browsing any folder including Root & Downloads, creating new folders on the spot, preserving 100% original filenames, and notifying Android Gallery immediately) — no external system file manager required!
-            - **Built-in In-App Multi-Select Media & File Pickers**: Import photos, videos, and files directly inside VeraPocket with multi-select enabled by default
-            - **Always Confirm Before Deleting** + Post-Import & Post-Export Delete Prompts + In-Vault Live Search + `By NorthXbar` Credit + Photo Swipe & Pro Video Gestures + Hardware AES-CE XTS
+            - **Clean Header Layout (`v2.1.2`)**: Moved the `Read-Only` / `Safe Write` toggle pill into the right end of the slim Breadcrumb bar so it never overlaps the vault filename in the top bar and takes zero extra vertical space
+            - **Built-in In-App Custom Folder Export**: Choosing **"เลือกโฟลเดอร์อื่นเอง..."** for single-file, preview, and batch export opens VeraPocket's built-in folder picker (supports browsing any folder including Root & Downloads, creating new folders, preserving 100% original filenames, and scanning Gallery immediately)
+            - **Built-in In-App Multi-Select Media & File Pickers** + Always Confirm Before Deleting + Post-Import & Post-Export Delete Prompts + In-Vault Live Search + `By NorthXbar` Credit + Photo Swipe & Pro Video Gestures + Hardware AES-CE XTS
