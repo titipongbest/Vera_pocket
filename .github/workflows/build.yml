@@ -78,7 +78,6 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **In-Vault Live Search (`v1.8.0`)**: Tap the magnifying glass (`Search`) in the explorer top bar to filter files and folders instantly as you type, with a 1-tap **"ค้นหาทุกโฟลเดอร์"** toggle to search across all subfolders inside the container
-            - **Version Badge & Credit**: Displays live app version (`v${{ steps.ver.outputs.name }}`) and **By NorthXbar** credit cleanly on the Home screen
-            - **Photo Swipe Navigation & Pro Video Player Gestures** (double-tap L/C/R, real-time drag scrub, tap-to-hide controls)
-            - **Hardware AES-CE XTS + EXIF 64 KB Fast Thumbnails + Animated 4-Scene Video Thumbnails + Multi-Select + 1-Tap Notification Lock**
+            - **Post-Import Original File Delete Prompt (`v1.9.0`)**: After importing photos, videos, or other files into the vault, prompts whether to keep or delete the original source file(s) from the device (supports Android 11+ `MediaStore.createDeleteRequest` for gallery photos/videos and SAF `DocumentsContract.deleteDocument` for general files)
+            - **In-Vault Live Search**: Magnifying glass search bar in the explorer with 1-tap **"ทุกโฟลเดอร์"** recursive search toggle
+            - **Version Badge & Credit (`By NorthXbar`)** + Photo Swipe & Pro Video Gestures + Hardware AES-CE XTS + Multi-Select + 1-Tap Notification Lock

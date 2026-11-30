@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -171,6 +172,12 @@ fun VeraPocketApp(
         viewModel.completeBatchExport(uri)
     }
 
+    val systemDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onSystemDeleteResult(result.resultCode == android.app.Activity.RESULT_OK)
+    }
+
     LaunchedEffect(state.pendingExportEntry) {
         val entry = state.pendingExportEntry
         if (entry != null) {
@@ -181,6 +188,14 @@ fun VeraPocketApp(
     LaunchedEffect(state.pendingBatchExportPaths) {
         if (state.pendingBatchExportPaths.isNotEmpty()) {
             batchExportTreeLauncher.launch(null)
+        }
+    }
+
+    LaunchedEffect(state.pendingSystemDeleteIntentSender) {
+        val sender = state.pendingSystemDeleteIntentSender
+        if (sender != null) {
+            viewModel.consumePendingSystemDeleteIntentSender()
+            systemDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
         }
     }
 
@@ -1885,6 +1900,34 @@ private fun VaultExplorerScreen(
             dismissButton = {
                 TextButton(onClick = viewModel::dismissPostExportDeletePrompt) {
                     Text("เก็บไว้ในตู้")
+                }
+            }
+        )
+    }
+
+    if (state.postImportDeletePromptItems.isNotEmpty()) {
+        val count = state.postImportDeletePromptItems.size
+        AlertDialog(
+            onDismissRequest = viewModel::dismissPostImportDeletePrompt,
+            title = { Text("นำเข้าสำเร็จแล้ว", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "${state.postImportSummary}\n\nต้องการลบไฟล์ต้นทาง ($count รายการ) ออกจากเครื่องด้วยหรือไม่?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmDeleteImportedOriginals,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("ลบไฟล์ต้นทาง")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissPostImportDeletePrompt) {
+                    Text("เก็บต้นฉบับไว้")
                 }
             }
         )

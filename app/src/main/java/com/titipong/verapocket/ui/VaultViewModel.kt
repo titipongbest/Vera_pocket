@@ -5,9 +5,11 @@ import android.app.Activity
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -72,6 +74,12 @@ sealed class InMemoryPreviewContent {
     ) : InMemoryPreviewContent()
 }
 
+data class ImportedSourceItem(
+    val uri: Uri,
+    val fileName: String,
+    val mimeType: String?
+)
+
 data class VaultUiState(
     val recentContainers: List<RecentContainerItem> = emptyList(),
     val flagSecureEnabled: Boolean = true,
@@ -98,7 +106,10 @@ data class VaultUiState(
     val selectedPaths: Set<String> = emptySet(),
     val pendingBatchExportPaths: List<String> = emptyList(),
     val postExportDeletePromptPaths: List<String> = emptyList(),
-    val postExportSummary: String = ""
+    val postExportSummary: String = "",
+    val postImportDeletePromptItems: List<ImportedSourceItem> = emptyList(),
+    val postImportSummary: String = "",
+    val pendingSystemDeleteIntentSender: IntentSender? = null
 )
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
@@ -108,6 +119,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private var unlockAbortFlag: java.util.concurrent.atomic.AtomicBoolean? = null
     private var unlockJob: kotlinx.coroutines.Job? = null
+    private var pendingSystemDeleteCount: Int = 0
+    private var pendingDirectDeletedCount: Int = 0
 
     init {
         refreshHomeState()
@@ -129,7 +142,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             selectedPaths = emptySet(),
                             pendingBatchExportPaths = emptyList(),
                             postExportDeletePromptPaths = emptyList(),
-                            postExportSummary = ""
+                            postExportSummary = "",
+                            postImportDeletePromptItems = emptyList(),
+                            postImportSummary = "",
+                            pendingSystemDeleteIntentSender = null
                         )
                     }
                     refreshHomeState()
@@ -583,9 +599,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
             runCatching {
                 withContext(Dispatchers.IO) {
-                    var importedCount = 0
+                    val importedItems = ArrayList<ImportedSourceItem>(total)
                     for ((idx, uri) in sourceUris.withIndex()) {
                         val fileName = resolveMediaSafeFileName(uri, idx + 1)
+                        val mimeType = runCatching { ctx.contentResolver.getType(uri) }.getOrNull()
                         _uiState.update {
                             it.copy(
                                 busyMessage = "กำลังเข้ารหัสและนำเข้า (${idx + 1}/$total): $fileName",
@@ -595,23 +612,34 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         val targetPath = if (base == "/") "/$fileName" else "$base/$fileName"
                         val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                             ?: throw IOException("ไม่สามารถอ่านไฟล์ '$fileName' ได้")
-                        session.fileSystem.writeFile(targetPath, bytes)
-                        importedCount++
+                        try {
+                            session.fileSystem.writeFile(targetPath, bytes)
+                        } finally {
+                            SecureBytes.wipe(bytes)
+                        }
+                        importedItems.add(ImportedSourceItem(uri = uri, fileName = fileName, mimeType = mimeType))
                         _uiState.update {
                             it.copy(createProgress = (idx + 1).toFloat() / total.toFloat())
                         }
                     }
-                    importedCount
+                    importedItems
                 }
-            }.onSuccess { count ->
+            }.onSuccess { importedItems ->
                 refreshUnlockedDirectory(base)
+                val count = importedItems.size
                 val msg = if (count == 1) {
-                    "นำเข้าไฟล์ 1 รายการสำเร็จและปลอดภัย"
+                    "นำเข้าไฟล์ '${importedItems[0].fileName}' สำเร็จและปลอดภัย"
                 } else {
                     "นำเข้าสื่อ/ไฟล์ทั้งหมด $count รายการสำเร็จและปลอดภัย"
                 }
                 _uiState.update {
-                    it.copy(isBusy = false, createProgress = null, statusBanner = msg)
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        statusBanner = msg,
+                        postImportDeletePromptItems = importedItems,
+                        postImportSummary = msg
+                    )
                 }
             }.onFailure { err ->
                 refreshUnlockedDirectory(base)
@@ -623,6 +651,177 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    fun dismissPostImportDeletePrompt() {
+        _uiState.update {
+            it.copy(postImportDeletePromptItems = emptyList(), postImportSummary = "")
+        }
+    }
+
+    fun consumePendingSystemDeleteIntentSender() {
+        _uiState.update { it.copy(pendingSystemDeleteIntentSender = null) }
+    }
+
+    fun onSystemDeleteResult(confirmed: Boolean) {
+        val requested = pendingSystemDeleteCount
+        val direct = pendingDirectDeletedCount
+        pendingSystemDeleteCount = 0
+        pendingDirectDeletedCount = 0
+        if (confirmed) {
+            val totalDeleted = direct + requested
+            _uiState.update {
+                it.copy(statusBanner = "ลบไฟล์ต้นทางออกจากเครื่องเรียบร้อยแล้ว ($totalDeleted รายการ)")
+            }
+        } else if (direct > 0) {
+            _uiState.update {
+                it.copy(statusBanner = "ลบไฟล์ต้นทางได้ $direct รายการ (ยกเลิกการลบสื่อ $requested รายการ)")
+            }
+        } else {
+            _uiState.update {
+                it.copy(statusBanner = "เก็บไฟล์ต้นทางไว้บนเครื่องตามเดิม")
+            }
+        }
+    }
+
+    fun confirmDeleteImportedOriginals() {
+        val items = _uiState.value.postImportDeletePromptItems
+        _uiState.update {
+            it.copy(postImportDeletePromptItems = emptyList(), postImportSummary = "")
+        }
+        if (items.isEmpty()) return
+        val ctx = getApplication<Application>()
+
+        viewModelScope.launch {
+            setBusy(true, "กำลังลบไฟล์ต้นทางออกจากเครื่อง...")
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val resolver = ctx.contentResolver
+                    var directDeleted = 0
+                    var failedCount = 0
+                    val mediaStoreUrisToRequest = ArrayList<Uri>()
+
+                    for (item in items) {
+                        val uri = item.uri
+                        val isMediaOrPicker = uri.authority == "media" ||
+                            uri.path.orEmpty().contains("/picker")
+
+                        if (isMediaOrPicker) {
+                            val mediaUri = resolveMediaStoreUri(ctx, item)
+                            if (mediaUri != null) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    mediaStoreUrisToRequest.add(mediaUri)
+                                } else {
+                                    val rows = runCatching { resolver.delete(mediaUri, null, null) }.getOrDefault(0)
+                                    if (rows > 0) directDeleted++ else failedCount++
+                                }
+                            } else {
+                                failedCount++
+                            }
+                        } else {
+                            // SAF Document URI (from OpenMultipleDocuments)
+                            val deletedViaSaf = runCatching {
+                                DocumentsContract.deleteDocument(resolver, uri)
+                            }.getOrDefault(false) || runCatching {
+                                DocumentFile.fromSingleUri(ctx, uri)?.delete() == true
+                            }.getOrDefault(false)
+
+                            if (deletedViaSaf) {
+                                directDeleted++
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                val mappedMediaUri = runCatching {
+                                    MediaStore.getMediaUri(ctx, uri)
+                                }.getOrNull()
+                                if (mappedMediaUri != null) {
+                                    mediaStoreUrisToRequest.add(mappedMediaUri)
+                                } else {
+                                    failedCount++
+                                }
+                            } else {
+                                failedCount++
+                            }
+                        }
+                    }
+
+                    val pendingSender = if (mediaStoreUrisToRequest.isNotEmpty() &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ) {
+                        MediaStore.createDeleteRequest(resolver, mediaStoreUrisToRequest).intentSender
+                    } else {
+                        null
+                    }
+
+                    Triple(directDeleted, failedCount, pendingSender to mediaStoreUrisToRequest.size)
+                }
+            }.onSuccess { (directDeleted, failedCount, senderPair) ->
+                val (pendingSender, systemCount) = senderPair
+                if (pendingSender != null) {
+                    pendingDirectDeletedCount = directDeleted
+                    pendingSystemDeleteCount = systemCount
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            pendingSystemDeleteIntentSender = pendingSender
+                        )
+                    }
+                } else {
+                    val banner = when {
+                        directDeleted > 0 && failedCount == 0 ->
+                            "ลบไฟล์ต้นทางออกจากเครื่องแล้ว ($directDeleted รายการ)"
+                        directDeleted > 0 && failedCount > 0 ->
+                            "ลบไฟล์ต้นทางได้ $directDeleted รายการ (ลบไม่ได้ $failedCount รายการ)"
+                        else -> null
+                    }
+                    val err = if (directDeleted == 0) {
+                        "ไม่สามารถลบไฟล์ต้นทางอัตโนมัติได้ (ระบบ Android จำกัดสิทธิ์โฟลเดอร์นี้ กรุณาลบเองในแอปไฟล์/แกลเลอรี)"
+                    } else {
+                        null
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            statusBanner = banner,
+                            errorMessage = err
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        errorMessage = "ลบไฟล์ต้นทางไม่สำเร็จ: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun resolveMediaStoreUri(context: Context, item: ImportedSourceItem): Uri? {
+        val uri = item.uri
+        val path = uri.path.orEmpty()
+        // Already a direct MediaStore URI (not a Photo Picker proxy URI)
+        if (uri.authority == "media" && !path.contains("picker")) {
+            return uri
+        }
+        // Photo Picker URI: content://media/picker/.../media/<numeric_id>
+        val numericId = uri.lastPathSegment?.toLongOrNull()
+        if (numericId != null) {
+            val mime = item.mimeType.orEmpty()
+            val collection = when {
+                mime.startsWith("image/") || MediaFileClassifier.isImage(item.fileName) ->
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                mime.startsWith("video/") || MediaFileClassifier.isVideo(item.fileName) ->
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                else ->
+                    MediaStore.Files.getContentUri("external")
+            }
+            return ContentUris.withAppendedId(collection, numericId)
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { MediaStore.getMediaUri(context, uri) }.getOrNull()
+        } else {
+            null
         }
     }
 
