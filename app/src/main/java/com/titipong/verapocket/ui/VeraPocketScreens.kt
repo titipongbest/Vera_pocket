@@ -954,7 +954,8 @@ private fun CreateContainerDialog(
     ) -> Unit
 ) {
     var fileName by rememberSaveable { mutableStateOf("my_vault.hc") }
-    var sizeMb by rememberSaveable { mutableIntStateOf(16) }
+    var sizeText by rememberSaveable { mutableStateOf("16") }
+    var sizeUnitIsGb by rememberSaveable { mutableStateOf(false) }
     var cipherName by rememberSaveable { mutableStateOf(VeraCryptCipher.AES_256.name) }
     var hashName by rememberSaveable { mutableStateOf(VeraCryptHash.SHA_512.name) }
     val cipher = VeraCryptCipher.valueOf(cipherName)
@@ -964,16 +965,33 @@ private fun CreateContainerDialog(
     var password by rememberSaveable { mutableStateOf("") }
     var confirmPassword by rememberSaveable { mutableStateOf("") }
 
+    val parsedValue = sizeText.trim().toIntOrNull()
+    val computedSizeMb: Int? = when {
+        parsedValue == null || parsedValue <= 0 -> null
+        sizeUnitIsGb -> {
+            val mb = parsedValue.toLong() * 1024L
+            if (mb in 1L..32768L) mb.toInt() else null
+        }
+        else -> if (parsedValue in 1..32768) parsedValue else null
+    }
+    val sizeError: String? = when {
+        sizeText.isBlank() -> "กรุณาระบุขนาดคอนเทนเนอร์"
+        parsedValue == null || parsedValue <= 0 -> "กรุณากรอกตัวเลขที่มากกว่า 0"
+        computedSizeMb == null -> "รองรับขนาดตั้งแต่ 1 MB ถึง 32 GB (32,768 MB)"
+        else -> null
+    }
+
     val saveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
-        if (uri != null) {
+        val finalMb = computedSizeMb
+        if (uri != null && finalMb != null) {
             val pwChars = password.toCharArray()
             password = ""
             confirmPassword = ""
             onCreateConfirmed(
                 uri,
-                sizeMb,
+                finalMb,
                 pwChars,
                 cipher,
                 hash,
@@ -984,6 +1002,7 @@ private fun CreateContainerDialog(
     }
 
     val passwordsValid = password.length >= 4 && password == confirmPassword
+    val formValid = passwordsValid && computedSizeMb != null
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1005,13 +1024,90 @@ private fun CreateContainerDialog(
 
                 Text("ขนาดคอนเทนเนอร์:", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(4, 16, 64, 128, 256).forEach { mb ->
+                    val presets = listOf(
+                        Triple(4, false, "4 MB"),
+                        Triple(16, false, "16 MB"),
+                        Triple(64, false, "64 MB"),
+                        Triple(128, false, "128 MB"),
+                        Triple(256, false, "256 MB"),
+                        Triple(512, false, "512 MB"),
+                        Triple(1, true, "1 GB")
+                    )
+                    presets.forEach { (value, isGb, label) ->
+                        val presetMb = if (isGb) value * 1024 else value
                         FilterChip(
-                            selected = sizeMb == mb,
-                            onClick = { sizeMb = mb },
-                            label = { Text("$mb MB") }
+                            selected = computedSizeMb == presetMb,
+                            onClick = {
+                                sizeUnitIsGb = isGb
+                                sizeText = value.toString()
+                            },
+                            label = { Text(label) }
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = sizeText,
+                        onValueChange = { input ->
+                            sizeText = input.filter(Char::isDigit).take(5)
+                        },
+                        label = { Text("กำหนดขนาดเอง") },
+                        singleLine = true,
+                        isError = sizeError != null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = !sizeUnitIsGb,
+                        onClick = {
+                            if (sizeUnitIsGb) {
+                                val currentGb = sizeText.toIntOrNull()
+                                sizeUnitIsGb = false
+                                if (currentGb != null && currentGb in 1..32) {
+                                    sizeText = (currentGb * 1024).toString()
+                                }
+                            }
+                        },
+                        label = { Text("MB", maxLines = 1, softWrap = false) }
+                    )
+                    FilterChip(
+                        selected = sizeUnitIsGb,
+                        onClick = {
+                            if (!sizeUnitIsGb) {
+                                val currentMb = sizeText.toIntOrNull()
+                                sizeUnitIsGb = true
+                                sizeText = if (currentMb != null && currentMb >= 1024) {
+                                    (currentMb / 1024).coerceIn(1, 32).toString()
+                                } else {
+                                    "1"
+                                }
+                            }
+                        },
+                        label = { Text("GB", maxLines = 1, softWrap = false) }
+                    )
+                }
+                if (sizeError != null) {
+                    Text(
+                        text = sizeError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else if (computedSizeMb != null) {
+                    val summary = if (computedSizeMb >= 1024) {
+                        val gb = computedSizeMb / 1024.0
+                        String.format(Locale.US, "ขนาดที่จะสร้าง: %,d MB (%.2f GB)", computedSizeMb, gb)
+                    } else {
+                        "ขนาดที่จะสร้าง: $computedSizeMb MB"
+                    }
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 Text("อัลกอริทึมเข้ารหัส (XTS Mode):", style = MaterialTheme.typography.labelMedium)
@@ -1075,7 +1171,7 @@ private fun CreateContainerDialog(
                     }
                     saveLauncher.launch(cleanName)
                 },
-                enabled = passwordsValid
+                enabled = formValid
             ) {
                 Text("เลือกที่จัดเก็บและสร้าง")
             }
@@ -1280,57 +1376,110 @@ private fun VaultExplorerScreen(
             } else {
                 TopAppBar(
                     title = {
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(end = 4.dp)
+                                .padding(end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = state.activeVaultName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${state.shieldStatus?.cipher?.displayName ?: ""} • ${state.shieldStatus?.hash?.displayName ?: ""}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = { isSearchVisible = true },
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "ค้นหาไฟล์",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        IconButton(
-                            onClick = viewModel::openHealthInspector,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.HealthAndSafety,
-                                contentDescription = "ตรวจสอบสุขภาพคอนเทนเนอร์",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        IconButton(
-                            onClick = viewModel::lockVault,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "ล็อกโวลุ่มทันที",
-                                tint = MaterialTheme.colorScheme.error
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = state.activeVaultName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${state.shieldStatus?.cipher?.displayName ?: ""} • ${state.shieldStatus?.hash?.displayName ?: ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                onClick = { viewModel.toggleReadOnlyShield(!isReadOnly) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isReadOnly) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isReadOnly) {
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                    } else {
+                                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
+                                    }
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isReadOnly) Icons.Default.Shield else Icons.Default.Edit,
+                                        contentDescription = null,
+                                        tint = if (isReadOnly) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        },
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (isReadOnly) "Read-Only" else "Safe Write",
+                                        fontSize = 11.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isReadOnly) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        },
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(2.dp))
+                            IconButton(
+                                onClick = { isSearchVisible = true },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "ค้นหาไฟล์",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = viewModel::openHealthInspector,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.HealthAndSafety,
+                                    contentDescription = "ตรวจสอบสุขภาพคอนเทนเนอร์",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = viewModel::lockVault,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "ล็อกโวลุ่มทันที",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
                     }
                 )
@@ -1508,7 +1657,7 @@ private fun VaultExplorerScreen(
                 }
             }
 
-            // Slim Breadcrumb bar + compact Read-Only / Safe Write toggle pill on the right
+            // Slim Breadcrumb bar
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 modifier = Modifier.fillMaxWidth()
@@ -1516,94 +1665,41 @@ private fun VaultExplorerScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
+                    Text(
+                        text = "Root (/)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { viewModel.navigateToDirectory("/") }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    val segments = state.currentPath.trim('/').split('/').filter { it.isNotEmpty() }
+                    var running = ""
+                    for (seg in segments) {
+                        running += "/$seg"
+                        val target = running
                         Text(
-                            text = "Root (/)",
+                            text = "/",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        )
+                        Text(
+                            text = seg,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable { viewModel.navigateToDirectory("/") }
+                                .clickable { viewModel.navigateToDirectory(target) }
                                 .padding(horizontal = 4.dp, vertical = 2.dp)
                         )
-                        val segments = state.currentPath.trim('/').split('/').filter { it.isNotEmpty() }
-                        var running = ""
-                        for (seg in segments) {
-                            running += "/$seg"
-                            val target = running
-                            Text(
-                                text = "/",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 2.dp)
-                            )
-                            Text(
-                                text = seg,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .clickable { viewModel.navigateToDirectory(target) }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        onClick = { viewModel.toggleReadOnlyShield(!isReadOnly) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isReadOnly) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        },
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (isReadOnly) {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                            } else {
-                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
-                            }
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isReadOnly) Icons.Default.Shield else Icons.Default.Edit,
-                                contentDescription = null,
-                                tint = if (isReadOnly) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                },
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = if (isReadOnly) "Read-Only" else "Safe Write",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isReadOnly) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                },
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
                     }
                 }
             }
