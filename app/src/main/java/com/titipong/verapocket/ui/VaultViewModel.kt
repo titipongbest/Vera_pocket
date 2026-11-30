@@ -49,6 +49,7 @@ import android.media.MediaScannerConnection
 import android.webkit.MimeTypeMap
 import com.titipong.verapocket.fs.VaultFileReader
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 
@@ -1165,8 +1166,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedPaths = emptySet()) }
     }
 
-    fun requestBatchExport() {
-        val paths = _uiState.value.selectedPaths.toList()
+    fun requestBatchExport(pathsOverride: List<String>? = null) {
+        val paths = pathsOverride ?: _uiState.value.selectedPaths.toList()
         if (paths.isEmpty()) return
         _uiState.update { it.copy(pendingBatchExportPaths = paths) }
     }
@@ -1176,17 +1177,26 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
      * Completely bypasses Android 11+'s `OpenDocumentTree` restriction that blocks picking Root or Downloads!
      */
     fun exportSelectedToDownloads(subFolder: String? = "VeraPocket") {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            requestBatchExport()
-            return
-        }
         val paths = _uiState.value.selectedPaths.toList()
         if (paths.isEmpty()) return
-        val session = VaultSessionManager.activeSession.value ?: return
-        val ctx = getApplication<Application>()
         val entriesByPath = _uiState.value.directoryEntries.associateBy { it.path }
         val selectedEntries = paths.mapNotNull { entriesByPath[it] }
-        if (selectedEntries.isEmpty()) return
+        exportEntriesToDownloads(selectedEntries, subFolder)
+    }
+
+    fun exportEntriesToDownloads(
+        entries: List<VaultFileEntry>,
+        subFolder: String? = "VeraPocket"
+    ) {
+        if (entries.isEmpty()) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val targetDir = if (subFolder.isNullOrBlank()) baseDir else File(baseDir, subFolder)
+            exportEntriesToLocalFolder(entries, targetDir.absolutePath)
+            return
+        }
+        val session = VaultSessionManager.activeSession.value ?: return
+        val ctx = getApplication<Application>()
 
         val baseRelDir = if (subFolder.isNullOrBlank()) {
             Environment.DIRECTORY_DOWNLOADS
@@ -1221,7 +1231,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                    for (entry in selectedEntries) {
+                    for (entry in entries) {
                         collect(entry, emptyList())
                     }
 
@@ -1287,14 +1297,181 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     fileTasks.size
                 }
             }.onSuccess { fileCount ->
-                val msg = "ส่งออกสำเร็จ $fileCount ไฟล์ไปยังโฟลเดอร์ $baseRelDir แล้ว"
+                val msg = if (fileCount == 1 && entries.size == 1 && !entries[0].isDirectory) {
+                    "ส่งออก '${entries[0].name}' ไปยัง $baseRelDir สำเร็จ"
+                } else {
+                    "ส่งออกสำเร็จ $fileCount ไฟล์ไปยังโฟลเดอร์ $baseRelDir แล้ว"
+                }
                 _uiState.update {
                     it.copy(
                         isBusy = false,
                         createProgress = null,
                         selectedPaths = emptySet(),
                         statusBanner = msg,
-                        postExportDeletePromptPaths = selectedEntries.map { e -> e.path },
+                        postExportDeletePromptPaths = entries.map { e -> e.path },
+                        postExportSummary = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        errorMessage = "ส่งออกไม่สำเร็จ: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Direct export to any local folder chosen via VeraPocket's built-in InAppFolderPickerOverlay.
+     * Preserves 100% exact original filenames & extensions, works on Root/Downloads/any subfolder,
+     * and notifies Android MediaScanner immediately so photos/videos appear in Gallery.
+     */
+    fun exportEntriesToLocalFolder(
+        entries: List<VaultFileEntry>,
+        targetDirPath: String
+    ) {
+        if (entries.isEmpty()) return
+        val session = VaultSessionManager.activeSession.value ?: return
+        val ctx = getApplication<Application>()
+
+        val rootStorage = Environment.getExternalStorageDirectory().absolutePath
+        val prettyDest = targetDirPath.removePrefix(rootStorage).trim('/').let {
+            if (it.isEmpty()) "หน่วยความจำ (/)" else it
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "กำลังเตรียมส่งออกไปที่ $prettyDest...",
+                    createProgress = 0.02f,
+                    errorMessage = null
+                )
+            }
+
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val targetRoot = File(targetDirPath)
+                    if (!targetRoot.exists() && !targetRoot.mkdirs()) {
+                        throw IOException("ไม่สามารถสร้างโฟลเดอร์ปลายทาง '$prettyDest' ได้")
+                    }
+                    if (!targetRoot.isDirectory || !targetRoot.canWrite()) {
+                        throw IOException("ไม่มีสิทธิ์เขียนลงโฟลเดอร์ '$prettyDest'")
+                    }
+
+                    data class ExportTask(val vaultPath: String, val relativeSegments: List<String>, val fileName: String)
+                    val fileTasks = ArrayList<ExportTask>()
+                    val emptyDirs = ArrayList<List<String>>()
+
+                    fun collect(entry: VaultFileEntry, parentSegments: List<String>) {
+                        if (entry.isDirectory) {
+                            val dirSegments = parentSegments + entry.name
+                            val children = session.fileSystem.listDirectory(entry.path)
+                            if (children.isEmpty()) {
+                                emptyDirs.add(dirSegments)
+                            } else {
+                                for (child in children) {
+                                    collect(child, dirSegments)
+                                }
+                            }
+                        } else {
+                            fileTasks.add(ExportTask(entry.path, parentSegments, entry.name))
+                        }
+                    }
+
+                    for (entry in entries) {
+                        collect(entry, emptyList())
+                    }
+
+                    for (emptyDir in emptyDirs) {
+                        val dir = emptyDir.fold(targetRoot) { acc, seg -> File(acc, seg) }
+                        if (!dir.exists() && !dir.mkdirs()) {
+                            throw IOException("ไม่สามารถสร้างโฟลเดอร์ '${dir.name}' ได้")
+                        }
+                    }
+
+                    fun resolveUniqueDestination(parent: File, originalName: String): File {
+                        val direct = File(parent, originalName)
+                        if (!direct.exists()) return direct
+                        val dotIdx = originalName.lastIndexOf('.')
+                        val stem = if (dotIdx > 0) originalName.substring(0, dotIdx) else originalName
+                        val ext = if (dotIdx > 0) originalName.substring(dotIdx) else ""
+                        var n = 1
+                        while (true) {
+                            val candidate = File(parent, "$stem ($n)$ext")
+                            if (!candidate.exists()) return candidate
+                            n++
+                        }
+                    }
+
+                    val total = fileTasks.size.coerceAtLeast(1)
+                    val buf = ByteArray(64 * 1024)
+                    val exportedPaths = ArrayList<String>(fileTasks.size)
+                    try {
+                        for ((idx, task) in fileTasks.withIndex()) {
+                            _uiState.update {
+                                it.copy(
+                                    busyMessage = "กำลังส่งออก (${idx + 1}/${fileTasks.size}): ${task.fileName}",
+                                    createProgress = idx.toFloat() / total.toFloat()
+                                )
+                            }
+                            val destParent = task.relativeSegments.fold(targetRoot) { acc, seg -> File(acc, seg) }
+                            if (!destParent.exists() && !destParent.mkdirs()) {
+                                throw IOException("ไม่สามารถสร้างโฟลเดอร์ '${destParent.name}' ได้")
+                            }
+                            val destFile = resolveUniqueDestination(destParent, task.fileName)
+                            try {
+                                session.fileSystem.openFileReader(task.vaultPath).use { reader ->
+                                    FileOutputStream(destFile).use { out ->
+                                        var pos = 0L
+                                        while (pos < reader.sizeBytes) {
+                                            val read = reader.readAt(pos, buf, 0, buf.size)
+                                            if (read <= 0) break
+                                            out.write(buf, 0, read)
+                                            pos += read.toLong()
+                                        }
+                                        out.flush()
+                                    }
+                                }
+                                exportedPaths.add(destFile.absolutePath)
+                            } catch (writeErr: Throwable) {
+                                runCatching { destFile.delete() }
+                                throw writeErr
+                            }
+                            _uiState.update {
+                                it.copy(createProgress = (idx + 1).toFloat() / total.toFloat())
+                            }
+                        }
+                    } finally {
+                        SecureBytes.wipe(buf)
+                    }
+
+                    if (exportedPaths.isNotEmpty()) {
+                        runCatching {
+                            MediaScannerConnection.scanFile(ctx, exportedPaths.toTypedArray(), null, null)
+                        }
+                    }
+                    fileTasks.size to emptyDirs.size
+                }
+            }.onSuccess { (fileCount, emptyDirCount) ->
+                val msg = when {
+                    fileCount == 1 && entries.size == 1 && !entries[0].isDirectory ->
+                        "ส่งออก '${entries[0].name}' ไปยัง $prettyDest สำเร็จ"
+                    fileCount > 0 ->
+                        "ส่งออกสำเร็จทั้งหมด $fileCount ไฟล์ไปยัง $prettyDest แล้ว"
+                    else ->
+                        "ส่งออกโฟลเดอร์สำเร็จ ($emptyDirCount โฟลเดอร์) ไปยัง $prettyDest"
+                }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        selectedPaths = emptySet(),
+                        statusBanner = msg,
+                        postExportDeletePromptPaths = entries.map { e -> e.path },
                         postExportSummary = msg
                     )
                 }

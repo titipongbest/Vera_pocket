@@ -51,7 +51,9 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Deselect
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +76,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -1497,3 +1501,537 @@ fun InAppFileBrowserOverlay(
         }
     }
 }
+
+/**
+ * Built-in In-App Destination Folder Picker for Exporting files/folders out of the vault.
+ * Browses internal storage directly inside VeraPocket (supports Root, Downloads, DCIM, Pictures,
+ * creating new folders, etc.) without launching Android's external file manager or hitting
+ * Android 11+ OpenDocumentTree root/Downloads restrictions.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InAppFolderPickerOverlay(
+    exportCount: Int,
+    onDismiss: () -> Unit,
+    onSelectFolder: (File) -> Unit,
+    onFallbackSystemPicker: () -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val rootStorageDir = remember { Environment.getExternalStorageDirectory() }
+    var hasAccess by remember { mutableStateOf(hasAllFilesAccess(context)) }
+    var currentDir by remember { mutableStateOf(rootStorageDir) }
+    var showHidden by remember { mutableStateOf(false) }
+    var isSearchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val searchFocusRequester = remember { FocusRequester() }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+    var isLoading by remember { mutableStateOf(false) }
+    var subFolders by remember { mutableStateOf<List<File>>(emptyList()) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var createFolderError by remember { mutableStateOf<String?>(null) }
+
+    val legacyPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        hasAccess = hasAllFilesAccess(context)
+        reloadNonce++
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val updated = hasAllFilesAccess(context)
+                if (updated != hasAccess) {
+                    hasAccess = updated
+                    reloadNonce++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(hasAccess, currentDir, showHidden, reloadNonce) {
+        if (!hasAccess) {
+            subFolders = emptyList()
+            return@LaunchedEffect
+        }
+        isLoading = true
+        subFolders = withContext(Dispatchers.IO) {
+            val raw = runCatching { currentDir.listFiles()?.toList() }.getOrNull().orEmpty()
+            raw.filter { it.isDirectory && (showHidden || !it.name.startsWith(".")) }
+                .sortedBy { it.name.lowercase(Locale.ROOT) }
+        }
+        isLoading = false
+    }
+
+    LaunchedEffect(isSearchOpen) {
+        if (isSearchOpen) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
+    val isAtRoot = currentDir.absolutePath == rootStorageDir.absolutePath
+    BackHandler {
+        when {
+            isSearchOpen -> {
+                isSearchOpen = false
+                searchQuery = ""
+            }
+            !isAtRoot -> {
+                val parent = currentDir.parentFile
+                currentDir = if (parent != null && parent.absolutePath.startsWith(rootStorageDir.absolutePath)) {
+                    parent
+                } else {
+                    rootStorageDir
+                }
+            }
+            else -> onDismiss()
+        }
+    }
+
+    val trimmedQuery = searchQuery.trim()
+    val visibleFolders = remember(subFolders, trimmedQuery) {
+        if (trimmedQuery.isEmpty()) {
+            subFolders
+        } else {
+            subFolders.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
+        }
+    }
+
+    val quickShortcuts = remember(rootStorageDir) {
+        listOf(
+            "หน่วยความจำ" to rootStorageDir,
+            "Download" to File(rootStorageDir, "Download"),
+            "Documents" to File(rootStorageDir, "Documents"),
+            "DCIM" to File(rootStorageDir, "DCIM"),
+            "Pictures" to File(rootStorageDir, "Pictures"),
+            "Movies" to File(rootStorageDir, "Movies")
+        ).filter { (_, f) -> f.exists() && f.isDirectory }
+    }
+
+    val dateFormatter = remember { SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault()) }
+    val relPath = currentDir.absolutePath
+        .removePrefix(rootStorageDir.absolutePath)
+        .trim('/')
+    val displayTargetPath = if (relPath.isEmpty()) "หน่วยความจำ (/)" else "หน่วยความจำ/$relPath"
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = {
+                            when {
+                                isSearchOpen -> {
+                                    isSearchOpen = false
+                                    searchQuery = ""
+                                }
+                                !isAtRoot -> {
+                                    val parent = currentDir.parentFile
+                                    currentDir = if (parent != null && parent.absolutePath.startsWith(rootStorageDir.absolutePath)) {
+                                        parent
+                                    } else {
+                                        rootStorageDir
+                                    }
+                                }
+                                else -> onDismiss()
+                            }
+                        }) {
+                            Icon(
+                                imageVector = if (isSearchOpen || !isAtRoot) {
+                                    Icons.AutoMirrored.Filled.ArrowBack
+                                } else {
+                                    Icons.Default.Close
+                                },
+                                contentDescription = "กลับ/ปิด"
+                            )
+                        }
+                    },
+                    title = {
+                        if (isSearchOpen) {
+                            TextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("ค้นหาโฟลเดอร์ปลายทาง...", maxLines = 1) },
+                                singleLine = true,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                            )
+                        } else {
+                            Column {
+                                Text(
+                                    text = "เลือกโฟลเดอร์ปลายทาง ($exportCount รายการ)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "ระบบไฟล์ภายในแอป • เลือกได้ทุกโฟลเดอร์ไม่ติดบล็อก",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (isSearchOpen) {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "ล้างคำค้น")
+                                }
+                            }
+                        } else if (hasAccess) {
+                            IconButton(onClick = { isSearchOpen = true }) {
+                                Icon(Icons.Default.Search, contentDescription = "ค้นหาโฟลเดอร์")
+                            }
+                            IconButton(
+                                onClick = {
+                                    newFolderName = ""
+                                    createFolderError = null
+                                    showCreateFolderDialog = true
+                                }
+                            ) {
+                                Icon(Icons.Default.CreateNewFolder, contentDescription = "สร้างโฟลเดอร์ใหม่")
+                            }
+                            IconButton(onClick = { showHidden = !showHidden }) {
+                                Icon(
+                                    imageVector = if (showHidden) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                    contentDescription = if (showHidden) "ซ่อนโฟลเดอร์ระบบ" else "แสดงโฟลเดอร์ซ่อน"
+                                )
+                            }
+                        }
+                    }
+                )
+            },
+            bottomBar = {
+                if (hasAccess) {
+                    Surface(
+                        tonalElevation = 6.dp,
+                        shadowElevation = 8.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "ปลายทางส่งออก",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = displayTargetPath,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = { onSelectFolder(currentDir) }
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("ส่งออกที่นี่", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (!hasAccess) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Text(
+                                text = "เปิดสิทธิ์เลือกโฟลเดอร์ปลายทางภายในแอป",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "อนุญาตสิทธิ์เข้าถึงไฟล์ในเครื่อง เพื่อให้ส่งออกไปยังโฟลเดอร์ใดก็ได้ในเครื่องผ่านระบบไฟล์ของแอปโดยตรง (ทำงานออฟไลน์ 100%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        val intent = Intent(
+                                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                        runCatching { context.startActivity(intent) }.onFailure {
+                                            runCatching {
+                                                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                            }
+                                        }
+                                    } else {
+                                        legacyPermissionLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.READ_EXTERNAL_STORAGE,
+                                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                            )
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text("อนุญาตเข้าถึงไฟล์ในเครื่อง")
+                            }
+                            OutlinedButton(onClick = onFallbackSystemPicker) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("ใช้ตัวเลือกโฟลเดอร์ระบบชั่วคราว")
+                            }
+                        }
+                    }
+                } else {
+                    // Quick-jump folder chips
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(quickShortcuts, key = { it.second.absolutePath }) { (label, dir) ->
+                            FilterChip(
+                                selected = currentDir.absolutePath == dir.absolutePath,
+                                onClick = {
+                                    currentDir = dir
+                                    searchQuery = ""
+                                },
+                                label = { Text(label, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+
+                    // Slim breadcrumb bar
+                    val segments = if (relPath.isEmpty()) emptyList() else relPath.split('/')
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "หน่วยความจำ",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (segments.isEmpty()) FontWeight.Bold else FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { currentDir = rootStorageDir }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                        var acc = rootStorageDir
+                        for ((i, seg) in segments.withIndex()) {
+                            acc = File(acc, seg)
+                            val targetDir = acc
+                            Text(
+                                text = " / ",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = seg,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (i == segments.lastIndex) FontWeight.Bold else FontWeight.Medium,
+                                color = if (i == segments.lastIndex) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable { currentDir = targetDir }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    when {
+                        isLoading -> {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                        visibleFolders.isEmpty() -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (trimmedQuery.isNotEmpty()) {
+                                            "ไม่พบโฟลเดอร์ที่ตรงกับ \"$trimmedQuery\""
+                                        } else {
+                                            "ไม่มีโฟลเดอร์ย่อยในตำแหน่งนี้"
+                                        },
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "กด \"ส่งออกที่นี่\" ด้านล่างเพื่อบันทึกไฟล์ลงโฟลเดอร์นี้ หรือกดปุ่ม + ด้านบนเพื่อสร้างโฟลเดอร์ใหม่",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(vertical = 4.dp)
+                            ) {
+                                items(visibleFolders, key = { it.absolutePath }) { folder ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                currentDir = folder
+                                                searchQuery = ""
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = folder.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "แก้ไขล่าสุด ${dateFormatter.format(Date(folder.lastModified()))}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showCreateFolderDialog) {
+            AlertDialog(
+                onDismissRequest = { showCreateFolderDialog = false },
+                title = { Text("สร้างโฟลเดอร์ใหม่", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "สร้างภายใน: $displayTargetPath",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = newFolderName,
+                            onValueChange = {
+                                newFolderName = it
+                                createFolderError = null
+                            },
+                            label = { Text("ชื่อโฟลเดอร์") },
+                            singleLine = true,
+                            isError = createFolderError != null,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (createFolderError != null) {
+                            Text(
+                                text = createFolderError!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = newFolderName.isNotBlank(),
+                        onClick = {
+                            val clean = newFolderName.trim().replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), "_")
+                            if (clean.isBlank() || clean == "." || clean == "..") {
+                                createFolderError = "ชื่อโฟลเดอร์ไม่ถูกต้อง"
+                                return@Button
+                            }
+                            val target = File(currentDir, clean)
+                            val ok = runCatching { target.exists() && target.isDirectory || target.mkdirs() }
+                                .getOrDefault(false)
+                            if (ok) {
+                                showCreateFolderDialog = false
+                                currentDir = target
+                                reloadNonce++
+                            } else {
+                                createFolderError = "ไม่สามารถสร้างโฟลเดอร์ '$clean' ได้"
+                            }
+                        }
+                    ) {
+                        Text("สร้าง")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCreateFolderDialog = false }) { Text("ยกเลิก") }
+                }
+            )
+        }
+    }
+}
+

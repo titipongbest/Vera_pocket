@@ -1102,10 +1102,19 @@ private fun VaultExplorerScreen(
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingSingleDeleteEntry by remember { mutableStateOf<VaultFileEntry?>(null) }
     var showMoveDialog by remember { mutableStateOf(false) }
-    var showBatchExportTargetDialog by remember { mutableStateOf(false) }
+    var pendingExportEntries by remember { mutableStateOf<List<VaultFileEntry>>(emptyList()) }
+    var showExportTargetDialog by remember { mutableStateOf(false) }
     var showInAppMediaPicker by remember { mutableStateOf(false) }
     var showInAppFileBrowser by remember { mutableStateOf(false) }
+    var showInAppExportFolderPicker by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
+
+    val startExportFlow: (List<VaultFileEntry>) -> Unit = { entries ->
+        if (entries.isNotEmpty()) {
+            pendingExportEntries = entries
+            showExportTargetDialog = true
+        }
+    }
 
     var isSearchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -1364,11 +1373,9 @@ private fun VaultExplorerScreen(
                     ) {
                         Button(
                             onClick = {
-                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                                    showBatchExportTargetDialog = true
-                                } else {
-                                    viewModel.requestBatchExport()
-                                }
+                                val allKnown = (state.directoryEntries + globalSearchResults).associateBy { it.path }
+                                val chosen = state.selectedPaths.mapNotNull { allKnown[it] }
+                                startExportFlow(chosen)
                             },
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
@@ -1672,7 +1679,7 @@ private fun VaultExplorerScreen(
                             },
                             onLongPress = { viewModel.startSelection(entry.path) },
                             onOpenExternal = { openExternally(entry) },
-                            onExport = { viewModel.requestExportEntry(entry) },
+                            onExport = { startExportFlow(listOf(entry)) },
                             onDelete = { pendingSingleDeleteEntry = entry }
                         )
                     }
@@ -1728,7 +1735,7 @@ private fun VaultExplorerScreen(
                     siblingMedia = siblingImages,
                     onNavigateTo = viewModel::openEntryInMemory,
                     onOpenExternal = { openExternally(preview.entry) },
-                    onExport = { viewModel.requestExportEntry(preview.entry) },
+                    onExport = { startExportFlow(listOf(preview.entry)) },
                     onClose = viewModel::closePreview
                 )
             }
@@ -1739,7 +1746,7 @@ private fun VaultExplorerScreen(
                     siblingVideos = siblingVideos,
                     onNavigateTo = viewModel::openEntryInMemory,
                     onOpenExternal = { openExternally(preview.entry) },
-                    onExport = { viewModel.requestExportEntry(preview.entry) },
+                    onExport = { startExportFlow(listOf(preview.entry)) },
                     onClose = viewModel::closePreview
                 )
             }
@@ -1762,7 +1769,7 @@ private fun VaultExplorerScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             OutlinedButton(
-                                onClick = { viewModel.requestExportEntry(preview.entry) },
+                                onClick = { startExportFlow(listOf(preview.entry)) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1865,21 +1872,33 @@ private fun VaultExplorerScreen(
         )
     }
 
-    if (showBatchExportTargetDialog && state.selectedPaths.isNotEmpty()) {
+    if (showExportTargetDialog && pendingExportEntries.isNotEmpty()) {
+        val exportTitle = if (pendingExportEntries.size == 1) {
+            "ส่งออก '${pendingExportEntries[0].name}'"
+        } else {
+            "เลือกปลายทางส่งออก (${pendingExportEntries.size} รายการ)"
+        }
         AlertDialog(
-            onDismissRequest = { showBatchExportTargetDialog = false },
+            onDismissRequest = {
+                showExportTargetDialog = false
+                pendingExportEntries = emptyList()
+            },
             title = {
                 Text(
-                    "เลือกปลายทางส่งออก (${state.selectedPaths.size} รายการ)",
-                    fontWeight = FontWeight.Bold
+                    text = exportTitle,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = {
-                            showBatchExportTargetDialog = false
-                            viewModel.exportSelectedToDownloads("VeraPocket")
+                            val targets = pendingExportEntries
+                            showExportTargetDialog = false
+                            pendingExportEntries = emptyList()
+                            viewModel.exportEntriesToDownloads(targets, "VeraPocket")
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1889,8 +1908,10 @@ private fun VaultExplorerScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            showBatchExportTargetDialog = false
-                            viewModel.exportSelectedToDownloads(null)
+                            val targets = pendingExportEntries
+                            showExportTargetDialog = false
+                            pendingExportEntries = emptyList()
+                            viewModel.exportEntriesToDownloads(targets, null)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1900,8 +1921,8 @@ private fun VaultExplorerScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            showBatchExportTargetDialog = false
-                            viewModel.requestBatchExport()
+                            showExportTargetDialog = false
+                            showInAppExportFolderPicker = true
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -1910,7 +1931,7 @@ private fun VaultExplorerScreen(
                         Text("เลือกโฟลเดอร์อื่นเอง...")
                     }
                     Text(
-                        text = "หมายเหตุ: Android 11+ บล็อกการเลือกหน้าแรกของเครื่อง/Downloads ผ่านตัวเลือกโฟลเดอร์ระบบ ปุ่ม Downloads ด้านบนจึงช่วยให้ส่งออกได้ทันทีไม่ติดบล็อก",
+                        text = "ปุ่ม \"เลือกโฟลเดอร์อื่นเอง...\" จะเปิดระบบไฟล์ภายในแอปโดยตรง สามารถเลือกหรือสร้างโฟลเดอร์ใดก็ได้ในเครื่องและคงชื่อไฟล์เดิมครบถ้วน",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1918,7 +1939,12 @@ private fun VaultExplorerScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = { showBatchExportTargetDialog = false }) { Text("ยกเลิก") }
+                TextButton(
+                    onClick = {
+                        showExportTargetDialog = false
+                        pendingExportEntries = emptyList()
+                    }
+                ) { Text("ยกเลิก") }
             }
         )
     }
@@ -2010,6 +2036,32 @@ private fun VaultExplorerScreen(
             onFallbackSystemPicker = {
                 showInAppFileBrowser = false
                 importFilesFallbackLauncher.launch(arrayOf("*/*"))
+            }
+        )
+    }
+
+    if (showInAppExportFolderPicker && pendingExportEntries.isNotEmpty()) {
+        InAppFolderPickerOverlay(
+            exportCount = pendingExportEntries.size,
+            onDismiss = {
+                showInAppExportFolderPicker = false
+                pendingExportEntries = emptyList()
+            },
+            onSelectFolder = { targetDir ->
+                val targets = pendingExportEntries
+                showInAppExportFolderPicker = false
+                pendingExportEntries = emptyList()
+                viewModel.exportEntriesToLocalFolder(targets, targetDir.absolutePath)
+            },
+            onFallbackSystemPicker = {
+                val targets = pendingExportEntries
+                showInAppExportFolderPicker = false
+                pendingExportEntries = emptyList()
+                if (targets.size == 1 && !targets[0].isDirectory) {
+                    viewModel.requestExportEntry(targets[0])
+                } else {
+                    viewModel.requestBatchExport(targets.map { it.path })
+                }
             }
         )
     }
