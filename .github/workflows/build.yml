@@ -1,4 +1,4 @@
-name: Build & Emulator Test APK
+name: Build APK
 
 on:
   push:
@@ -14,7 +14,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -24,13 +23,6 @@ jobs:
           distribution: 'temurin'
 
       - uses: gradle/actions/setup-gradle@v4
-
-      - name: Install Linux exFAT & Crypto Tools and Generate Desktop Test Container
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq dosfstools exfatprogs python3-cryptography
-          python3 tools/make_test_containers.py app/src/androidTest/assets
-          ls -lh app/src/androidTest/assets
 
       - name: Set up signing key
         env:
@@ -46,45 +38,14 @@ jobs:
             echo "No signing secrets: release APK uses the debug key"
           fi
 
-      - name: Run Unit Tests & Assemble APKs + AndroidTest APK
+      - name: Run Unit Tests
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest assembleRelease --stacktrace
+          ./gradlew testDebugUnitTest --stacktrace
 
-      - name: Enable KVM for Hardware-Accelerated Android Emulator
+      - name: Build Debug and Release APKs
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-
-      - name: Run Instrumented UI & SAF Tests on Android 14 (API 34) Emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            adb shell wm size 1080x2400
-            adb shell wm density 420
-            adb logcat -G 16M || true
-            adb logcat -c || true
-            set -e
-            ./gradlew connectedDebugAndroidTest --stacktrace -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true
-            mkdir -p emu-artifacts
-            adb logcat -d > emu-artifacts/emulator-logcat.txt || true
-            adb pull /sdcard/Android/data/com.titipong.verapocket/files/emu_shots emu-artifacts/ || true
-
-      - name: Upload Emulator Test Logs & Screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: VeraPocket-emulator-test-report
-          path: |
-            emu-artifacts/**
-            app/build/reports/androidTests/connected/**
-          retention-days: 14
+          ./gradlew assembleDebug assembleRelease --stacktrace
 
       - name: Show signing certificate
         run: |
@@ -116,8 +77,7 @@ jobs:
           files: out/VeraPocket-v${{ steps.ver.outputs.name }}.apk
           make_latest: true
           body: |
-            Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below (Verified on Android 14 API 34 Emulator!).
-            - **Fixed Android SAF `fdsan` / `ParcelFileDescriptor` I/O**: Uses direct POSIX `Os.pread`/`Os.pwrite` + stream-provider fallback
-            - **Added Full `exFAT` + `FAT12/16/32` Support**: Opens desktop VeraCrypt containers of any size (including >4GB exFAT)
-            - **Auto Hash & Cascade Cipher Detection**: Automatically detects SHA-512, SHA-256, BLAKE2s-256, Whirlpool, Argon2id, AES, Serpent, Twofish, and Cascades
-            - **5-Layer Anti-Corruption Guard**: Read-Only Shield default, Atomic `.vpjournal` Rollback, Embedded Backup Header rescue & repair
+            Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
+            - **Fixed Unlock Password Dialog**: Dialog closes immediately when tapping Unlock, revealing live loading overlay with Cancel button and visible error banners
+            - **Much Faster Mobile Unlock**: Hardware-accelerated native `HmacSHA512`/`HmacSHA256` PBKDF2 + immediate early-exit in Auto mode (stops waiting for slower hashes as soon as a match is found)
+            - **exFAT + FAT12/16/32 + 5-Layer Anti-Corruption Guard**

@@ -148,7 +148,9 @@ fun VeraPocketApp(
         if (state.isBusy) {
             BusyOverlay(
                 message = state.busyMessage,
-                progress = state.createProgress
+                progress = state.createProgress,
+                canCancel = state.canCancelBusy,
+                onCancel = viewModel::cancelActiveUnlock
             )
         }
     }
@@ -350,7 +352,7 @@ private fun VaultHubScreen(
         }
     }
 
-    if (state.selectedUnlockUri != null) {
+    if (state.selectedUnlockUri != null && !state.isBusy) {
         UnlockContainerDialog(
             containerUri = state.selectedUnlockUri,
             containerName = state.selectedUnlockName,
@@ -1594,7 +1596,12 @@ private fun MessageBanners(
 }
 
 @Composable
-private fun BusyOverlay(message: String, progress: Float?) {
+private fun BusyOverlay(
+    message: String,
+    progress: Float?,
+    canCancel: Boolean = false,
+    onCancel: () -> Unit = {}
+) {
     Surface(
         color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f),
         modifier = Modifier.fillMaxSize()
@@ -1617,6 +1624,11 @@ private fun BusyOverlay(message: String, progress: Float?) {
                             progress = { progress.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                    if (canCancel) {
+                        OutlinedButton(onClick = onCancel) {
+                            Text("ยกเลิก")
+                        }
                     }
                 }
             }

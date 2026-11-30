@@ -3,12 +3,11 @@ package com.titipong.verapocket.crypto
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * VeraCrypt Volume Header v5 (512 effective bytes inside a 65,536-byte header slot).
- */
 data class DecryptedHeaderInfo(
     val cipher: VeraCryptCipher,
     val hash: VeraCryptHash,
@@ -52,7 +51,7 @@ object VeraCryptHeader {
     const val OFFSET_MASTER_KEYDATA = 256
     const val MASTER_KEYDATA_SIZE = 256
 
-    const val MAGIC_VERA = 0x56455241 // ASCII "VERA"
+    const val MAGIC_VERA = 0x56455241
     const val CURRENT_HEADER_VERSION = 0x0005
     const val MIN_REQUIRED_PROGRAM_VERSION = 0x010B
     const val STANDARD_DATA_AREA_OFFSET = 131_072L
@@ -64,8 +63,8 @@ object VeraCryptHeader {
 
     /**
      * Decrypts a 512-byte VeraCrypt header.
-     * When [preferredHash] is null ("Auto"), derives PBKDF2 hashes in parallel across CPU cores
-     * just like Desktop VeraCrypt's `EncryptionThreadPool`, then tests all single & cascade ciphers!
+     * In Auto mode ([preferredHash] == null), runs all 4 PBKDF2 PRFs in parallel and returns
+     * IMMEDIATELY the instant the first matching hash succeeds while cancelling the remaining threads!
      */
     fun tryDecryptHeader(
         encryptedHeader512: ByteArray,
@@ -73,16 +72,17 @@ object VeraCryptHeader {
         pim: Int = 0,
         preferredHash: VeraCryptHash? = null,
         preferredCipher: VeraCryptCipher? = null,
-        overrideIterations: Int? = null
+        overrideIterations: Int? = null,
+        abortFlag: AtomicBoolean? = null
     ): DecryptedHeaderInfo? {
         require(encryptedHeader512.size >= HEADER_EFFECTIVE_SIZE) {
             "Header buffer must be at least 512 bytes"
         }
+        if (abortFlag?.get() == true) throw CancellationException("Unlock cancelled")
 
         val salt = encryptedHeader512.copyOfRange(SALT_OFFSET, SALT_OFFSET + SALT_SIZE)
         val ciphersToTry = preferredCipher?.let { listOf(it) } ?: VeraCryptCipher.entries
 
-        // Single explicitly chosen hash
         if (preferredHash != null) {
             return testSingleHash(
                 encryptedHeader512 = encryptedHeader512,
@@ -91,60 +91,56 @@ object VeraCryptHeader {
                 hash = preferredHash,
                 pim = pim,
                 ciphersToTry = ciphersToTry,
-                overrideIterations = overrideIterations
+                overrideIterations = overrideIterations,
+                abortFlag = abortFlag
             )
         }
 
-        // Auto mode: run all 4 PBKDF2 hashes concurrently across multi-core CPU
         val pbkdf2Hashes = VeraCryptHash.pbkdf2Hashes
-        val winner = AtomicReference<DecryptedHeaderInfo?>(null)
+        val internalAbort = AtomicBoolean(false)
         val poolSize = Runtime.getRuntime().availableProcessors().coerceIn(2, pbkdf2Hashes.size)
         val pool = Executors.newFixedThreadPool(poolSize)
+        val completionService = ExecutorCompletionService<DecryptedHeaderInfo?>(pool)
+
         try {
-            val tasks = pbkdf2Hashes.map { hash ->
-                Callable {
-                    if (winner.get() != null) return@Callable
-                    val found = testSingleHash(
+            val futures = pbkdf2Hashes.map { hash ->
+                completionService.submit(Callable {
+                    if (internalAbort.get() || abortFlag?.get() == true) return@Callable null
+                    testSingleHash(
                         encryptedHeader512 = encryptedHeader512,
                         effectivePasswordBytes = effectivePasswordBytes,
                         salt = salt,
                         hash = hash,
                         pim = pim,
                         ciphersToTry = ciphersToTry,
-                        overrideIterations = overrideIterations
+                        overrideIterations = overrideIterations,
+                        abortFlag = internalAbort
                     )
-                    if (found != null && !winner.compareAndSet(null, found)) {
-                        found.wipeSecrets()
-                    }
+                })
+            }
+
+            var received = 0
+            while (received < futures.size) {
+                if (abortFlag?.get() == true) {
+                    internalAbort.set(true)
+                    throw CancellationException("Unlock cancelled")
+                }
+                val finished = completionService.poll(100L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    ?: continue
+                received++
+                val result = runCatching { finished.get() }.getOrNull()
+                if (result != null) {
+                    // Winner found! Stop remaining slower hashes (e.g. Whirlpool) IMMEDIATELY!
+                    internalAbort.set(true)
+                    futures.forEach { it.cancel(true) }
+                    return result
                 }
             }
-            pool.invokeAll(tasks)
+            return null
         } finally {
+            internalAbort.set(true)
             pool.shutdownNow()
         }
-
-        winner.get()?.let { return it }
-
-        // If PBKDF2 didn't match and sufficient heap is available, also probe Argon2id (VeraCrypt 1.26.20+)
-        val maxHeapBytes = Runtime.getRuntime().maxMemory()
-        val neededBytes = VeraCryptHash.ARGON2ID.argon2MemoryKiB(pim).toLong() * 1024L
-        if (overrideIterations != null || maxHeapBytes >= neededBytes + (96L * 1024L * 1024L)) {
-            val argonCiphers = ciphersToTry.filter { it.xtsTotalKeyBytes <= 64 }
-            if (argonCiphers.isNotEmpty()) {
-                return runCatching {
-                    testSingleHash(
-                        encryptedHeader512 = encryptedHeader512,
-                        effectivePasswordBytes = effectivePasswordBytes,
-                        salt = salt,
-                        hash = VeraCryptHash.ARGON2ID,
-                        pim = pim,
-                        ciphersToTry = argonCiphers,
-                        overrideIterations = overrideIterations
-                    )
-                }.getOrNull()
-            }
-        }
-        return null
     }
 
     private fun testSingleHash(
@@ -154,8 +150,11 @@ object VeraCryptHeader {
         hash: VeraCryptHash,
         pim: Int,
         ciphersToTry: List<VeraCryptCipher>,
-        overrideIterations: Int?
+        overrideIterations: Int?,
+        abortFlag: AtomicBoolean?
     ): DecryptedHeaderInfo? {
+        if (abortFlag?.get() == true) return null
+
         val maxKeyBytes = if (hash.isArgon2) 64 else ciphersToTry.maxOf { it.xtsTotalKeyBytes }
         val derivedKey = try {
             VeraCryptKdf.deriveHeaderKeys(
@@ -164,8 +163,11 @@ object VeraCryptHeader {
                 hash = hash,
                 pim = pim,
                 outputBytes = maxKeyBytes,
-                overrideIterations = overrideIterations
+                overrideIterations = overrideIterations,
+                abortFlag = abortFlag
             )
+        } catch (_: CancellationException) {
+            return null
         } catch (_: OutOfMemoryError) {
             return null
         }
@@ -173,6 +175,7 @@ object VeraCryptHeader {
         val candidate = ByteArray(HEADER_EFFECTIVE_SIZE)
         try {
             for (cipher in ciphersToTry) {
+                if (abortFlag?.get() == true) return null
                 if (derivedKey.size < cipher.xtsTotalKeyBytes) continue
                 System.arraycopy(encryptedHeader512, 0, candidate, 0, HEADER_EFFECTIVE_SIZE)
                 XtsEngine(cipher, derivedKey).use { headerXts ->

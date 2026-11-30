@@ -59,6 +59,7 @@ data class VaultUiState(
     val selectedUnlockUri: Uri? = null,
     val selectedUnlockName: String = "",
     val isBusy: Boolean = false,
+    val canCancelBusy: Boolean = false,
     val busyMessage: String = "",
     val createProgress: Float? = null,
     val statusBanner: String? = null,
@@ -78,6 +79,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(VaultUiState())
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
+
+    private var unlockAbortFlag: java.util.concurrent.atomic.AtomicBoolean? = null
+    private var unlockJob: kotlinx.coroutines.Job? = null
 
     init {
         refreshHomeState()
@@ -193,6 +197,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cancelActiveUnlock() {
+        unlockAbortFlag?.set(true)
+        unlockJob?.cancel()
+        unlockJob = null
+        _uiState.update {
+            it.copy(
+                isBusy = false,
+                canCancelBusy = false,
+                busyMessage = "",
+                statusBanner = "ยกเลิกการปลดล็อกแล้ว"
+            )
+        }
+    }
+
     fun unlockContainer(
         uri: Uri,
         passwordChars: CharArray,
@@ -205,8 +223,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         openHiddenVolume: Boolean,
         protectHiddenPasswordChars: CharArray?
     ) {
-        viewModelScope.launch {
-            setBusy(true, "กำลังถอดรหัส VeraCrypt Header...")
+        unlockAbortFlag?.set(true)
+        unlockJob?.cancel()
+        val abortFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        unlockAbortFlag = abortFlag
+
+        // Dismiss the password dialog IMMEDIATELY so BusyOverlay is clearly visible on top!
+        _uiState.update {
+            it.copy(
+                selectedUnlockUri = null,
+                selectedUnlockName = "",
+                isBusy = true,
+                canCancelBusy = true,
+                busyMessage = "กำลังถอดรหัส VeraCrypt Header...",
+                errorMessage = null,
+                statusBanner = null
+            )
+        }
+
+        unlockJob = viewModelScope.launch {
             val ctx = getApplication<Application>()
             val displayName = resolveDisplayName(uri)
 
@@ -238,16 +273,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             readOnlyShield = readOnlyShield || !source.canWrite,
                             forceUseBackupHeader = forceBackupHeader,
                             openHiddenVolume = openHiddenVolume,
-                            protectHiddenPassword = protectHiddenPasswordChars
+                            protectHiddenPassword = protectHiddenPasswordChars,
+                            abortFlag = abortFlag
                         )
 
                         try {
                             val fs = VaultFileSystem.mount(volume)
-                            ActiveVaultSession(
-                                uri = uri,
-                                displayName = displayName,
-                                volume = volume,
-                                fileSystem = fs
+                            val rootEntries = fs.listDirectory("/")
+                            val shield = volume.getShieldStatus()
+                            Triple(
+                                ActiveVaultSession(
+                                    uri = uri,
+                                    displayName = displayName,
+                                    volume = volume,
+                                    fileSystem = fs
+                                ),
+                                rootEntries,
+                                shield
                             )
                         } catch (fsErr: Throwable) {
                             volume.close()
@@ -261,7 +303,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }.also {
                 SecureBytes.wipe(passwordChars)
                 SecureBytes.wipe(protectHiddenPasswordChars)
-            }.onSuccess { session ->
+            }.onSuccess { (session, rootEntries, shield) ->
                 VaultSessionManager.addOrUpdateRecentContainer(ctx, uri.toString(), displayName)
                 VaultSessionManager.setUnlockedSession(ctx, session)
                 notifyDocumentsProviderRootsChanged()
@@ -273,6 +315,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isBusy = false,
+                        canCancelBusy = false,
+                        isVaultUnlocked = true,
+                        activeVaultName = displayName,
+                        currentPath = "/",
+                        directoryEntries = rootEntries,
+                        shieldStatus = shield,
                         selectedUnlockUri = null,
                         selectedUnlockName = "",
                         statusBanner = banner,
@@ -280,11 +328,24 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        errorMessage = err.message ?: "ไม่สามารถปลดล็อกคอนเทนเนอร์ได้"
-                    )
+                if (err is kotlinx.coroutines.CancellationException || abortFlag.get()) {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            canCancelBusy = false,
+                            busyMessage = ""
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            canCancelBusy = false,
+                            selectedUnlockUri = null,
+                            selectedUnlockName = "",
+                            errorMessage = err.message ?: "ไม่สามารถปลดล็อกคอนเทนเนอร์ได้"
+                        )
+                    }
                 }
             }
         }

@@ -74,7 +74,8 @@ class GuardedVeraCryptVolume private constructor(
             openHiddenVolume: Boolean = false,
             protectHiddenPassword: CharArray? = null,
             protectHiddenPim: Int = 0,
-            overrideIterations: Int? = null
+            overrideIterations: Int? = null,
+            abortFlag: java.util.concurrent.atomic.AtomicBoolean? = null
         ): GuardedVeraCryptVolume {
             require(blockSource.sizeBytes >= 262_144L + 512L) {
                 "ไฟล์มีขนาดเล็กกว่ามาตรฐาน VeraCrypt container ขั้นต่ำ (${blockSource.sizeBytes} bytes)"
@@ -108,13 +109,13 @@ class GuardedVeraCryptVolume private constructor(
                         pim = pim,
                         preferredHash = preferredHash,
                         preferredCipher = preferredCipher,
-                        overrideIterations = overrideIterations
+                        overrideIterations = overrideIterations,
+                        abortFlag = abortFlag
                     )
                 } else {
                     null
                 }
 
-                // Only spend PBKDF2 iterations on Backup Header when Primary Header failed or user forced Backup Header
                 val backupDecoded = if (primaryDecoded == null) {
                     VeraCryptHeader.tryDecryptHeader(
                         encryptedHeader512 = backupHeaderBytes,
@@ -122,7 +123,8 @@ class GuardedVeraCryptVolume private constructor(
                         pim = pim,
                         preferredHash = preferredHash,
                         preferredCipher = preferredCipher,
-                        overrideIterations = overrideIterations
+                        overrideIterations = overrideIterations,
+                        abortFlag = abortFlag
                     )
                 } else {
                     null
@@ -141,7 +143,8 @@ class GuardedVeraCryptVolume private constructor(
                         pim = pim,
                         preferredHash = activeHeader.hash,
                         preferredCipher = activeHeader.cipher,
-                        overrideIterations = overrideIterations
+                        overrideIterations = overrideIterations,
+                        abortFlag = abortFlag
                     )?.also { it.wipeSecrets() } != null
                 } else {
                     primaryDecoded != null
@@ -162,7 +165,8 @@ class GuardedVeraCryptVolume private constructor(
                             encryptedHeader512 = hiddenHeaderBuf,
                             effectivePasswordBytes = hiddenPwUtf8,
                             pim = protectHiddenPim,
-                            overrideIterations = overrideIterations
+                            overrideIterations = overrideIterations,
+                            abortFlag = abortFlag
                         ) ?: throw InvalidCredentialsException(
                             "รหัสผ่านป้องกัน Hidden Volume ไม่ถูกต้อง (ยกเลิกการ Mount เพื่อความปลอดภัย)"
                         )
