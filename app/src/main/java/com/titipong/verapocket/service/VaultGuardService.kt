@@ -19,14 +19,15 @@ import com.titipong.verapocket.MainActivity
 import com.titipong.verapocket.R
 
 /**
- * Keeps the process alive while a VeraCrypt container is mounted so Android never kills
- * the app mid-write, and immediately locks & wipes keys on USB OTG detach or Screen Off.
+ * Keeps the process alive while a VeraCrypt container is mounted, shows an immediate
+ * persistent notification with a 1-tap "ล็อกทันที" action button, and locks automatically
+ * on USB OTG detach or Screen Off.
  */
 class VaultGuardService : Service() {
 
     companion object {
-        private const val CHANNEL_ID = "verapocket_vault_guard"
-        private const val NOTIFICATION_ID = 4101
+        private const val CHANNEL_ID = "verapocket_vault_guard_v2"
+        const val NOTIFICATION_ID = 4101
         const val ACTION_LOCK_NOW = "com.titipong.verapocket.ACTION_LOCK_NOW"
         private const val EXTRA_VAULT_NAME = "extra_vault_name"
         private const val EXTRA_READ_ONLY = "extra_read_only"
@@ -45,6 +46,9 @@ class VaultGuardService : Service() {
             runCatching {
                 context.stopService(Intent(context, VaultGuardService::class.java))
             }
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            }
         }
     }
 
@@ -54,7 +58,6 @@ class VaultGuardService : Service() {
         override fun onReceive(context: Context, intent: Intent?) {
             when (intent?.action) {
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                    // Emergency lock & wipe keys immediately when OTG storage is unplugged
                     VaultSessionManager.lockCurrentSession(context.applicationContext)
                 }
                 Intent.ACTION_SCREEN_OFF -> {
@@ -100,6 +103,9 @@ class VaultGuardService : Service() {
             runCatching { unregisterReceiver(hardwareGuardReceiver) }
             receiverRegistered = false
         }
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        }
         super.onDestroy()
     }
 
@@ -124,11 +130,14 @@ class VaultGuardService : Service() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "VeraPocket Container Guard",
-            NotificationManager.IMPORTANCE_LOW
+            "VeraPocket สถานะโวลุ่ม & ปุ่มล็อกด่วน",
+            NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "ปกป้องคอนเทนเนอร์ไม่ให้ถูกระบบปิดระหว่างเปิดใช้งาน"
+            description = "แสดงสถานะโวลุ่มที่เปิดอยู่พร้อมปุ่มกดล็อกทันทีจากแถบแจ้งเตือน"
+            setSound(null, null)
+            enableVibration(false)
             setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         manager.createNotificationChannel(channel)
     }
@@ -143,28 +152,40 @@ class VaultGuardService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val lockIntent = PendingIntent.getService(
+        // Use explicit BroadcastReceiver PendingIntent so 1-tap Lock works reliably in background on Android 12-15
+        val lockBroadcastIntent = Intent(this, VaultLockActionReceiver::class.java).apply {
+            action = ACTION_LOCK_NOW
+        }
+        val lockPendingIntent = PendingIntent.getBroadcast(
             this,
             2,
-            Intent(this, VaultGuardService::class.java).apply {
-                action = ACTION_LOCK_NOW
-            },
+            lockBroadcastIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val modeText = if (isReadOnly) {
-            "โหมดป้องกันไฟล์พัง (Read-Only Shield)"
+            "โหมด Read-Only Shield • แตะปุ่มด้านล่างเพื่อล็อกทันที"
         } else {
-            "โหมดเขียนปลอดภัย (Journaled Safe Write)"
+            "โหมด Safe Write (Journal) • แตะปุ่มด้านล่างเพื่อล็อกทันที"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_vault_shield)
             .setContentTitle("กำลังเปิด: $vaultName")
             .setContentText(modeText)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setSilent(true)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .addAction(0, "ล็อกทันที (Lock)", lockIntent)
+            .addAction(
+                R.drawable.ic_vault_shield,
+                "ล็อกทันที (Lock)",
+                lockPendingIntent
+            )
             .build()
     }
 }

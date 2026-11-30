@@ -348,6 +348,60 @@ private fun VaultHubScreen(
                                 onCheckedChange = viewModel::setAutoLockOnScreenOff
                             )
                         }
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                            val localCtx = androidx.compose.ui.platform.LocalContext.current
+                            var notifGranted by remember {
+                                mutableStateOf(
+                                    androidx.core.content.ContextCompat.checkSelfPermission(
+                                        localCtx,
+                                        android.Manifest.permission.POST_NOTIFICATIONS
+                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                )
+                            }
+                            val notifPermLauncher = rememberLauncherForActivityResult(
+                                contract = ActivityResultContracts.RequestPermission()
+                            ) { granted ->
+                                notifGranted = granted
+                            }
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("แจ้งเตือนพร้อมปุ่มกดล็อกทันที", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        if (notifGranted) {
+                                            "พร้อมใช้งาน — ลากแถบแจ้งเตือนลงมากดล็อกได้ทุกเมื่อ"
+                                        } else {
+                                            "กรุณาอนุญาตการแจ้งเตือนเพื่อให้ปุ่มล็อกแสดงในแถบสถานะ"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (notifGranted) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.error
+                                        }
+                                    )
+                                }
+                                if (!notifGranted) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    ) {
+                                        Text("อนุญาต")
+                                    }
+                                } else {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

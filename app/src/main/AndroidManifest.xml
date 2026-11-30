@@ -42,6 +42,14 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <receiver
+            android:name=".service.VaultLockActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.titipong.verapocket.ACTION_LOCK_NOW" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name=".provider.VeraPocketDocumentsProvider"
             android:authorities="com.titipong.verapocket.documents"

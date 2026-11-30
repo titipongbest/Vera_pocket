@@ -78,7 +78,7 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
+            - **1-Tap Lock from Notification**: Requests Android 13+ notification permission, shows an immediate silent status notification with a prominent **"ล็อกทันที (Lock)"** button that locks & wipes keys from any screen or background app
             - **Filtered Photo & Video Multi-Import**: Import Photos Only, Videos Only, or Photos & Videos (up to 50 items at once) with live progress
-            - **In-App Media Filter Chips**: Filter vault contents by All / Photos / Videos / Other
-            - **Full-Screen In-App Photo Viewer & Video Player (Zero Temp Files)**: Pinch-to-zoom photos and stream encrypted MP4/MKV/MOV videos directly from VeraCrypt XTS sectors on-the-fly
+            - **Full-Screen In-App Photo Viewer & Zero-Temp-File XTS Video Player**
             - **5-Layer Anti-Corruption Guard + exFAT/FAT + Fast Native PBKDF2**

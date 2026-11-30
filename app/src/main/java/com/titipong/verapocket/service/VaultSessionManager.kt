@@ -63,6 +63,14 @@ object VaultSessionManager {
             runCatching { current.volume.close() }
         }
         VaultGuardService.stop(context)
+        runCatching {
+            context.contentResolver.notifyChange(
+                android.provider.DocumentsContract.buildRootsUri(
+                    com.titipong.verapocket.provider.VeraPocketDocumentsProvider.AUTHORITY
+                ),
+                null
+            )
+        }
     }
 
     fun isFlagSecureEnabled(context: Context): Boolean =
