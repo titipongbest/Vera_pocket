@@ -552,6 +552,74 @@ class FatFileSystem private constructor(
     }
 
     @Synchronized
+    override fun move(sourcePath: String, targetDirPath: String) {
+        val srcNorm = normalizePath(sourcePath)
+        val dstDirNorm = normalizePath(targetDirPath)
+        require(srcNorm != "/") { "ไม่สามารถย้าย Root directory ได้" }
+        val srcParent = parentPathOf(srcNorm)
+        val itemName = fileNameOf(srcNorm)
+        if (srcParent.equals(dstDirNorm, ignoreCase = true)) {
+            return
+        }
+        if (dstDirNorm.equals(srcNorm, ignoreCase = true) ||
+            dstDirNorm.lowercase(Locale.ROOT).startsWith("${srcNorm.lowercase(Locale.ROOT)}/")
+        ) {
+            throw IOException("ไม่สามารถย้ายโฟลเดอร์ '$itemName' เข้าไปในตัวมันเองได้")
+        }
+
+        volume.executeAtomicWrite("Move:$itemName") { writer ->
+            val srcParentRef = resolveDirectoryRef(srcParent)
+            val dstDirRef = resolveDirectoryRef(dstDirNorm)
+
+            val located = findParsedSlotInDirectory(srcParentRef, itemName)
+                ?: throw IOException("ไม่พบรายการ '$itemName'")
+
+            if (findParsedSlotInDirectory(dstDirRef, itemName) != null) {
+                throw IOException("มีไฟล์หรือโฟลเดอร์ชื่อ '$itemName' อยู่ในโฟลเดอร์ปลายทางแล้ว")
+            }
+
+            // 1. Insert directory entry into destination directory (preserves existing firstCluster & data!)
+            var dstDirBytes = readDirectoryBytes(dstDirRef)
+            dstDirBytes = insertEntryIntoDirectoryBytes(
+                writer = writer,
+                dirRef = dstDirRef,
+                currentDirBytes = dstDirBytes,
+                name = located.entry.name,
+                isDirectory = located.entry.isDirectory,
+                firstCluster = located.entry.firstCluster,
+                sizeBytes = located.entry.sizeBytes,
+                modifiedEpochMs = located.entry.lastModifiedEpochMs
+            )
+            writeDirectoryBytes(writer, dstDirRef, dstDirBytes)
+
+            // 2. If moving a subdirectory, update its '..' entry cluster pointer to the new parent
+            if (located.entry.isDirectory && located.entry.firstCluster >= 2L) {
+                val movedClusBytes = readCluster(located.entry.firstCluster)
+                if (movedClusBytes.size >= 64 &&
+                    movedClusBytes[32] == '.'.code.toByte() &&
+                    movedClusBytes[33] == '.'.code.toByte()
+                ) {
+                    val newParentDotDot = when (dstDirRef) {
+                        is DirectoryRef.FixedRoot -> 0L
+                        is DirectoryRef.ClusterDir -> if (dstDirRef.startCluster == rootCluster32) 0L else dstDirRef.startCluster
+                    }
+                    val bb = ByteBuffer.wrap(movedClusBytes).order(ByteOrder.LITTLE_ENDIAN)
+                    if (fatType == FatType.FAT32) {
+                        bb.putShort(32 + 20, ((newParentDotDot ushr 16) and 0xFFFFL).toInt().toShort())
+                    }
+                    bb.putShort(32 + 26, (newParentDotDot and 0xFFFFL).toInt().toShort())
+                    writeCluster(writer, located.entry.firstCluster, movedClusBytes, SectorWritePriority.DIRECTORY_METADATA)
+                }
+            }
+
+            // 3. Mark original directory slots deleted in source parent
+            val srcDirBytes = readDirectoryBytes(srcParentRef)
+            markDirectorySlotsDeleted(srcDirBytes, located.startSlot, located.slotCount)
+            writeDirectoryBytes(writer, srcParentRef, srcDirBytes)
+        }
+    }
+
+    @Synchronized
     override fun inspectIntegrity(): FatHealthReport {
         val fat1Bytes = readFatTableBytes(0)
         val fatMirrorsMatch = if (numFats >= 2) {

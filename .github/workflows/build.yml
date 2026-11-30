@@ -78,7 +78,7 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Photo & Video Thumbnails (100% RAM-Only)**: Shows live image & video frame previews directly in the encrypted file browser with a play-badge overlay for videos — extracted on-the-fly from XTS sectors with zero temp files written to disk, and wiped immediately on lock
-            - **Open Externally with Device Apps (Seekable Zero-Temp-File Proxy FD)**: Open encrypted videos, photos, PDFs, Office docs, and audio directly in VLC, MX Player, Google Photos, or any installed app via read-only random-access `StorageManager` Proxy FD (`VaultExternalFileProvider`); access tokens auto-revoke on lock
-            - **1-Tap Lock from Notification**: Immediate silent status notification with a **"ล็อกทันที (Lock)"** button
-            - **Filtered Photo & Video Multi-Import + In-App Viewer + 5-Layer Anti-Corruption Guard + exFAT/FAT**
+            - **Long-Press Multi-Select (Batch Export, Move & Delete)**: Long-press any file or folder to enter selection mode with Select All toggle, batch export to any device folder (including nested subfolders with live progress), instant O(1) atomic move into any vault folder (with inline new-folder creation), and recursive batch delete with confirmation
+            - **Photo & Video Thumbnails (100% RAM-Only)**: Live image & video frame previews in the file browser, wiped immediately on lock
+            - **Open Externally with Device Apps (Seekable Zero-Temp-File Proxy FD)**: Open encrypted videos, photos, PDFs, and docs directly in VLC, MX Player, Google Photos, etc.
+            - **1-Tap Lock from Notification + Filtered Media Multi-Import + 5-Layer Anti-Corruption Guard + exFAT/FAT**

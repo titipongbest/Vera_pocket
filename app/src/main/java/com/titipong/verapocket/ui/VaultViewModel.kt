@@ -11,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.titipong.verapocket.crypto.SecureBytes
@@ -85,7 +86,9 @@ data class VaultUiState(
     val healthReport: FatHealthReport? = null,
     val showHealthDialog: Boolean = false,
     val previewContent: InMemoryPreviewContent? = null,
-    val pendingExportEntry: VaultFileEntry? = null
+    val pendingExportEntry: VaultFileEntry? = null,
+    val selectedPaths: Set<String> = emptySet(),
+    val pendingBatchExportPaths: List<String> = emptyList()
 )
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
@@ -112,7 +115,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             shieldStatus = null,
                             healthReport = null,
                             showHealthDialog = false,
-                            previewContent = null
+                            previewContent = null,
+                            selectedPaths = emptySet(),
+                            pendingBatchExportPaths = emptyList()
                         )
                     }
                     refreshHomeState()
@@ -752,6 +757,311 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ==================== Multi-Select & Batch Operations ====================
+
+    fun startSelection(path: String) {
+        _uiState.update { it.copy(selectedPaths = it.selectedPaths + path) }
+    }
+
+    fun toggleEntrySelection(path: String) {
+        _uiState.update { state ->
+            val updated = if (path in state.selectedPaths) {
+                state.selectedPaths - path
+            } else {
+                state.selectedPaths + path
+            }
+            state.copy(selectedPaths = updated)
+        }
+    }
+
+    fun selectAllVisible(paths: List<String>) {
+        _uiState.update { state ->
+            val allSelected = paths.isNotEmpty() && paths.all { it in state.selectedPaths }
+            state.copy(selectedPaths = if (allSelected) emptySet() else paths.toSet())
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedPaths = emptySet()) }
+    }
+
+    fun requestBatchExport() {
+        val paths = _uiState.value.selectedPaths.toList()
+        if (paths.isEmpty()) return
+        _uiState.update { it.copy(pendingBatchExportPaths = paths) }
+    }
+
+    fun completeBatchExport(treeUri: Uri?) {
+        val paths = _uiState.value.pendingBatchExportPaths
+        _uiState.update { it.copy(pendingBatchExportPaths = emptyList()) }
+        if (treeUri == null || paths.isEmpty()) return
+
+        val session = VaultSessionManager.activeSession.value ?: return
+        val ctx = getApplication<Application>()
+        val entriesByPath = _uiState.value.directoryEntries.associateBy { it.path }
+        val selectedEntries = paths.mapNotNull { entriesByPath[it] }
+        if (selectedEntries.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "กำลังเตรียมส่งออก ${selectedEntries.size} รายการ...",
+                    createProgress = 0.02f,
+                    errorMessage = null
+                )
+            }
+
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val rootDoc = DocumentFile.fromTreeUri(ctx, treeUri)
+                        ?: throw IOException("ไม่สามารถเข้าถึงโฟลเดอร์ปลายทางที่เลือกได้")
+                    if (!rootDoc.canWrite()) {
+                        throw IOException("ไม่มีสิทธิ์เขียนลงโฟลเดอร์ปลายทางที่เลือก")
+                    }
+
+                    // Flatten files and subdirectories to export with accurate progress
+                    data class ExportTask(val vaultPath: String, val relativeSegments: List<String>, val fileName: String)
+                    val fileTasks = ArrayList<ExportTask>()
+                    val emptyDirs = ArrayList<List<String>>()
+
+                    fun collect(entry: VaultFileEntry, parentSegments: List<String>) {
+                        if (entry.isDirectory) {
+                            val dirSegments = parentSegments + entry.name
+                            val children = session.fileSystem.listDirectory(entry.path)
+                            if (children.isEmpty()) {
+                                emptyDirs.add(dirSegments)
+                            } else {
+                                for (child in children) {
+                                    collect(child, dirSegments)
+                                }
+                            }
+                        } else {
+                            fileTasks.add(ExportTask(entry.path, parentSegments, entry.name))
+                        }
+                    }
+
+                    for (entry in selectedEntries) {
+                        collect(entry, emptyList())
+                    }
+
+                    fun ensureSubdir(base: DocumentFile, segments: List<String>): DocumentFile {
+                        var cur = base
+                        for (seg in segments) {
+                            val existing = cur.findFile(seg)?.takeIf { it.isDirectory }
+                            cur = existing ?: cur.createDirectory(seg)
+                                ?: throw IOException("ไม่สามารถสร้างโฟลเดอร์ '$seg' ในปลายทางได้")
+                        }
+                        return cur
+                    }
+
+                    for (emptyDir in emptyDirs) {
+                        ensureSubdir(rootDoc, emptyDir)
+                    }
+
+                    val total = fileTasks.size.coerceAtLeast(1)
+                    val buf = ByteArray(64 * 1024)
+                    try {
+                        for ((idx, task) in fileTasks.withIndex()) {
+                            _uiState.update {
+                                it.copy(
+                                    busyMessage = "กำลังส่งออก (${idx + 1}/${fileTasks.size}): ${task.fileName}",
+                                    createProgress = idx.toFloat() / total.toFloat()
+                                )
+                            }
+                            val targetParent = ensureSubdir(rootDoc, task.relativeSegments)
+                            val mime = VaultExternalFileProvider.guessMimeType(task.fileName)
+                            val created = targetParent.createFile(mime, task.fileName)
+                                ?: throw IOException("ไม่สามารถสร้างไฟล์ '${task.fileName}' ในปลายทางได้")
+
+                            session.fileSystem.openFileReader(task.vaultPath).use { reader ->
+                                ctx.contentResolver.openOutputStream(created.uri, "wt")?.use { out ->
+                                    var pos = 0L
+                                    while (pos < reader.sizeBytes) {
+                                        val read = reader.readAt(pos, buf, 0, buf.size)
+                                        if (read <= 0) break
+                                        out.write(buf, 0, read)
+                                        pos += read.toLong()
+                                    }
+                                    out.flush()
+                                } ?: throw IOException("ไม่สามารถเปิดสตรีมเขียน '${task.fileName}' ได้")
+                            }
+                            _uiState.update {
+                                it.copy(createProgress = (idx + 1).toFloat() / total.toFloat())
+                            }
+                        }
+                    } finally {
+                        SecureBytes.wipe(buf)
+                    }
+                    fileTasks.size to emptyDirs.size
+                }
+            }.onSuccess { (fileCount, emptyDirCount) ->
+                val msg = if (fileCount > 0) {
+                    "ส่งออกสำเร็จทั้งหมด $fileCount ไฟล์ไปยังโฟลเดอร์ที่เลือกแล้ว"
+                } else {
+                    "ส่งออกโฟลเดอร์สำเร็จ ($emptyDirCount โฟลเดอร์)"
+                }
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        selectedPaths = emptySet(),
+                        statusBanner = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        errorMessage = "ส่งออกไม่สำเร็จ: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteSelectedEntries() {
+        val session = VaultSessionManager.activeSession.value ?: return
+        val base = _uiState.value.currentPath
+        val paths = _uiState.value.selectedPaths.toList()
+        if (paths.isEmpty()) return
+
+        viewModelScope.launch {
+            val total = paths.size
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "กำลังลบ (1/$total)...",
+                    createProgress = 0.02f,
+                    errorMessage = null
+                )
+            }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    var deleted = 0
+                    for ((idx, path) in paths.withIndex()) {
+                        val name = path.substringAfterLast('/')
+                        _uiState.update {
+                            it.copy(
+                                busyMessage = "กำลังลบ (${idx + 1}/$total): $name",
+                                createProgress = idx.toFloat() / total.toFloat()
+                            )
+                        }
+                        session.fileSystem.deleteRecursive(path)
+                        deleted++
+                        _uiState.update {
+                            it.copy(createProgress = (idx + 1).toFloat() / total.toFloat())
+                        }
+                    }
+                    deleted
+                }
+            }.onSuccess { count ->
+                refreshUnlockedDirectory(base)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        selectedPaths = emptySet(),
+                        statusBanner = "ลบสำเร็จ $count รายการ"
+                    )
+                }
+            }.onFailure { err ->
+                refreshUnlockedDirectory(base)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        selectedPaths = emptySet(),
+                        errorMessage = "ลบไม่สมบูรณ์: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun listSubdirectoriesForPicker(dirPath: String): List<VaultFileEntry> {
+        val session = VaultSessionManager.activeSession.value ?: return emptyList()
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                session.fileSystem.listDirectory(dirPath).filter { it.isDirectory }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    suspend fun createFolderInPicker(parentPath: String, folderName: String): Result<String> {
+        val session = VaultSessionManager.activeSession.value
+            ?: return Result.failure(IOException("โวลุ่มถูกล็อกแล้ว"))
+        val cleanName = folderName.trim()
+        val newPath = if (parentPath == "/") "/$cleanName" else "$parentPath/$cleanName"
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                session.fileSystem.createDirectory(newPath)
+                newPath
+            }
+        }
+    }
+
+    fun moveSelectedEntries(targetDirPath: String) {
+        val session = VaultSessionManager.activeSession.value ?: return
+        val base = _uiState.value.currentPath
+        val paths = _uiState.value.selectedPaths.toList()
+        if (paths.isEmpty()) return
+
+        viewModelScope.launch {
+            val total = paths.size
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    busyMessage = "กำลังย้าย (1/$total)...",
+                    createProgress = 0.02f,
+                    errorMessage = null
+                )
+            }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    var moved = 0
+                    for ((idx, path) in paths.withIndex()) {
+                        val name = path.substringAfterLast('/')
+                        _uiState.update {
+                            it.copy(
+                                busyMessage = "กำลังย้าย (${idx + 1}/$total): $name",
+                                createProgress = idx.toFloat() / total.toFloat()
+                            )
+                        }
+                        session.fileSystem.move(path, targetDirPath)
+                        moved++
+                        _uiState.update {
+                            it.copy(createProgress = (idx + 1).toFloat() / total.toFloat())
+                        }
+                    }
+                    moved
+                }
+            }.onSuccess { count ->
+                refreshUnlockedDirectory(base)
+                val destLabel = if (targetDirPath == "/") "Root (/)" else targetDirPath
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        selectedPaths = emptySet(),
+                        statusBanner = "ย้าย $count รายการไปยัง '$destLabel' สำเร็จ"
+                    )
+                }
+            }.onFailure { err ->
+                refreshUnlockedDirectory(base)
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        createProgress = null,
+                        selectedPaths = emptySet(),
+                        errorMessage = "ย้ายไม่สมบูรณ์: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
     fun openHealthInspector() {
         val session = VaultSessionManager.activeSession.value ?: return
         viewModelScope.launch {
@@ -890,13 +1200,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                     items to shield
                 }
             }.onSuccess { (items, shield) ->
-                _uiState.update {
-                    it.copy(
+                val validPaths = items.mapTo(HashSet()) { it.path }
+                _uiState.update { state ->
+                    val nextSelected = if (state.currentPath == path) {
+                        state.selectedPaths.filterTo(HashSet()) { it in validPaths }
+                    } else {
+                        emptySet()
+                    }
+                    state.copy(
                         isVaultUnlocked = true,
                         activeVaultName = session.displayName,
                         currentPath = path,
                         directoryEntries = items,
-                        shieldStatus = shield
+                        shieldStatus = shield,
+                        selectedPaths = nextSelected
                     )
                 }
             }.onFailure { err ->

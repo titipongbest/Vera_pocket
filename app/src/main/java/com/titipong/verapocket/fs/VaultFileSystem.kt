@@ -53,8 +53,25 @@ interface VaultFileSystem {
     fun writeFile(path: String, content: ByteArray)
     fun createDirectory(path: String)
     fun delete(path: String)
+    fun move(sourcePath: String, targetDirPath: String)
     fun inspectIntegrity(): FatHealthReport
     fun syncFatMirrors()
+
+    fun deleteRecursive(path: String) {
+        val norm = if (path.startsWith("/")) path.trimEnd('/').ifEmpty { "/" } else "/${path.trimEnd('/')}"
+        require(norm != "/") { "ไม่สามารถลบ Root directory ได้" }
+        val parent = norm.substringBeforeLast('/').ifEmpty { "/" }
+        val name = norm.substringAfterLast('/')
+        val entry = listDirectory(parent).firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?: throw IOException("ไม่พบรายการ '$name'")
+        if (entry.isDirectory) {
+            val children = listDirectory(entry.path)
+            for (child in children) {
+                deleteRecursive(child.path)
+            }
+        }
+        delete(entry.path)
+    }
 
     companion object {
         /**

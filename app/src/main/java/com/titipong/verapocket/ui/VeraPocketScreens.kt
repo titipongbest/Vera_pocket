@@ -7,9 +7,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +37,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -41,6 +47,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
@@ -55,6 +62,7 @@ import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VideoFile
@@ -68,6 +76,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,6 +96,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,6 +105,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,8 +113,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -111,6 +124,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.titipong.verapocket.crypto.VeraCryptCipher
 import com.titipong.verapocket.crypto.VeraCryptHash
 import com.titipong.verapocket.fs.FatHealthReport
@@ -138,10 +152,22 @@ fun VeraPocketApp(
         viewModel.completeExportEntry(uri)
     }
 
+    val batchExportTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        viewModel.completeBatchExport(uri)
+    }
+
     LaunchedEffect(state.pendingExportEntry) {
         val entry = state.pendingExportEntry
         if (entry != null) {
             exportFileLauncher.launch(entry.name)
+        }
+    }
+
+    LaunchedEffect(state.pendingBatchExportPaths) {
+        if (state.pendingBatchExportPaths.isNotEmpty()) {
+            batchExportTreeLauncher.launch(null)
         }
     }
 
@@ -951,6 +977,8 @@ private fun VaultExplorerScreen(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewNoteDialog by remember { mutableStateOf(false) }
     var showMediaImportDialog by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showMoveDialog by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
 
     val importVisualMediaLauncher = rememberLauncherForActivityResult(
@@ -965,13 +993,13 @@ private fun VaultExplorerScreen(
         if (uris.isNotEmpty()) viewModel.importExternalFiles(uris)
     }
 
-    BackHandler(enabled = state.currentPath != "/" && state.previewContent == null) {
-        viewModel.navigateUp()
-    }
-
     val isReadOnly = state.shieldStatus?.isReadOnlyShieldActive ?: true
+    val isSelectionMode = state.selectedPaths.isNotEmpty()
     val filteredEntries = remember(state.directoryEntries, state.activeMediaFilter) {
         state.directoryEntries.filter { MediaFileClassifier.matchesFilter(it, state.activeMediaFilter) }
+    }
+    val allVisibleSelected = remember(filteredEntries, state.selectedPaths) {
+        filteredEntries.isNotEmpty() && filteredEntries.all { it.path in state.selectedPaths }
     }
     val imageCount = remember(state.directoryEntries) {
         state.directoryEntries.count { !it.isDirectory && MediaFileClassifier.isImage(it.name) }
@@ -986,65 +1014,169 @@ private fun VaultExplorerScreen(
         state.directoryEntries.filter { !it.isDirectory && MediaFileClassifier.isVideo(it.name) }
     }
 
+    BackHandler(enabled = isSelectionMode && state.previewContent == null) {
+        viewModel.clearSelection()
+    }
+
+    BackHandler(enabled = !isSelectionMode && state.currentPath != "/" && state.previewContent == null) {
+        viewModel.navigateUp()
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = state.activeVaultName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${state.shieldStatus?.cipher?.displayName ?: ""} • ${state.shieldStatus?.hash?.displayName ?: ""}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    AssistChip(
-                        onClick = { viewModel.toggleReadOnlyShield(!isReadOnly) },
-                        label = {
-                            Text(if (isReadOnly) "Read-Only" else "Safe Write")
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (isReadOnly) Icons.Default.Shield else Icons.Default.Edit,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+            if (isSelectionMode) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        actionIconContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = viewModel::clearSelection) {
+                            Icon(Icons.Default.Close, contentDescription = "ยกเลิกการเลือก")
+                        }
+                    },
+                    title = {
+                        Column {
+                            Text(
+                                text = "เลือกแล้ว ${state.selectedPaths.size} รายการ",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
                             )
-                        },
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = if (isReadOnly) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)
+                            if (isReadOnly) {
+                                Text(
+                                    text = "โหมด Read-Only • ส่งออกได้อย่างเดียว",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
                             }
-                        )
-                    )
-                    IconButton(onClick = viewModel::openHealthInspector) {
-                        Icon(
-                            imageVector = Icons.Default.HealthAndSafety,
-                            contentDescription = "ตรวจสอบสุขภาพคอนเทนเนอร์",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = { viewModel.selectAllVisible(filteredEntries.map { it.path }) }
+                        ) {
+                            Icon(
+                                imageVector = if (allVisibleSelected) Icons.Default.Deselect else Icons.Default.SelectAll,
+                                contentDescription = if (allVisibleSelected) "ยกเลิกเลือกทั้งหมด" else "เลือกทั้งหมด"
+                            )
+                        }
                     }
-                    IconButton(onClick = viewModel::lockVault) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = "ล็อกโวลุ่มทันที",
-                            tint = MaterialTheme.colorScheme.error
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = state.activeVaultName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${state.shieldStatus?.cipher?.displayName ?: ""} • ${state.shieldStatus?.hash?.displayName ?: ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    actions = {
+                        AssistChip(
+                            onClick = { viewModel.toggleReadOnlyShield(!isReadOnly) },
+                            label = {
+                                Text(if (isReadOnly) "Read-Only" else "Safe Write")
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isReadOnly) Icons.Default.Shield else Icons.Default.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = if (isReadOnly) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)
+                                }
+                            )
                         )
+                        IconButton(onClick = viewModel::openHealthInspector) {
+                            Icon(
+                                imageVector = Icons.Default.HealthAndSafety,
+                                contentDescription = "ตรวจสอบสุขภาพคอนเทนเนอร์",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(onClick = viewModel::lockVault) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "ล็อกโวลุ่มทันที",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                )
+            }
+        },
+        bottomBar = {
+            if (isSelectionMode) {
+                Surface(
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = viewModel::requestBatchExport,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("ส่งออก", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { showMoveDialog = true },
+                            enabled = !isReadOnly,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.DriveFileMove,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("ย้าย", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { showBatchDeleteConfirm = true },
+                            enabled = !isReadOnly,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("ลบ", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
-            )
+            }
         },
         floatingActionButton = {
-            if (!isReadOnly) {
+            if (!isReadOnly && !isSelectionMode) {
                 Column(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1244,10 +1376,20 @@ private fun VaultExplorerScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(filteredEntries, key = { it.path }) { entry ->
+                        val isSelected = entry.path in state.selectedPaths
                         VaultEntryRow(
                             entry = entry,
                             canModify = !isReadOnly,
-                            onOpen = { viewModel.openEntryInMemory(entry) },
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isSelected,
+                            onOpen = {
+                                if (isSelectionMode) {
+                                    viewModel.toggleEntrySelection(entry.path)
+                                } else {
+                                    viewModel.openEntryInMemory(entry)
+                                }
+                            },
+                            onLongPress = { viewModel.startSelection(entry.path) },
                             onOpenExternal = { openExternally(entry) },
                             onExport = { viewModel.requestExportEntry(entry) },
                             onDelete = { viewModel.deleteEntry(entry) }
@@ -1387,6 +1529,54 @@ private fun VaultExplorerScreen(
         }
     }
 
+    if (showBatchDeleteConfirm && state.selectedPaths.isNotEmpty()) {
+        val selectedFolderCount = state.directoryEntries.count {
+            it.isDirectory && it.path in state.selectedPaths
+        }
+        val extraWarning = if (selectedFolderCount > 0) {
+            "\n\nหมายเหตุ: มีโฟลเดอร์ $selectedFolderCount รายการ (ไฟล์ทั้งหมดด้านในจะถูกลบด้วย)"
+        } else {
+            ""
+        }
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text("ยืนยันการลบ ${state.selectedPaths.size} รายการ", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "ต้องการลบไฟล์/โฟลเดอร์ที่เลือกทั้งหมด ${state.selectedPaths.size} รายการออกจากคอนเทนเนอร์ใช่หรือไม่?$extraWarning"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBatchDeleteConfirm = false
+                        viewModel.deleteSelectedEntries()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("ลบทั้งหมด")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("ยกเลิก") }
+            }
+        )
+    }
+
+    if (showMoveDialog && state.selectedPaths.isNotEmpty()) {
+        MoveDestinationDialog(
+            sourceDirPath = state.currentPath,
+            selectedPaths = state.selectedPaths,
+            listSubdirectories = viewModel::listSubdirectoriesForPicker,
+            onCreateFolder = viewModel::createFolderInPicker,
+            onDismiss = { showMoveDialog = false },
+            onConfirmMove = { destDir ->
+                showMoveDialog = false
+                viewModel.moveSelectedEntries(destDir)
+            }
+        )
+    }
+
     if (state.showHealthDialog && state.shieldStatus != null && state.healthReport != null) {
         HealthInspectorDialog(
             shield = state.shieldStatus,
@@ -1399,22 +1589,46 @@ private fun VaultExplorerScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VaultEntryRow(
     entry: VaultFileEntry,
     canModify: Boolean,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
     onOpen: () -> Unit,
+    onLongPress: () -> Unit,
     onOpenExternal: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     val isImg = !entry.isDirectory && MediaFileClassifier.isImage(entry.name)
     val isVid = !entry.isDirectory && MediaFileClassifier.isVideo(entry.name)
 
-    ElevatedCard(
+    Card(
+        elevation = CardDefaults.elevatedCardElevation(),
+        colors = if (isSelected) {
+            CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
+            )
+        } else {
+            CardDefaults.elevatedCardColors()
+        },
+        border = if (isSelected) {
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                }
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1520,43 +1734,266 @@ private fun VaultEntryRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (!entry.isDirectory) {
-                IconButton(
-                    onClick = onOpenExternal,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = "เปิดด้วยแอปอื่น",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onOpen() }
+                )
+            } else {
+                if (!entry.isDirectory) {
+                    IconButton(
+                        onClick = onOpenExternal,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "เปิดด้วยแอปอื่น",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onExport,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "ส่งออกไฟล์",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
-                IconButton(
-                    onClick = onExport,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = "ส่งออกไฟล์",
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            if (canModify) {
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "ลบ",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
+                if (canModify) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "ลบ",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MoveDestinationDialog(
+    sourceDirPath: String,
+    selectedPaths: Set<String>,
+    listSubdirectories: suspend (String) -> List<VaultFileEntry>,
+    onCreateFolder: suspend (String, String) -> Result<String>,
+    onDismiss: () -> Unit,
+    onConfirmMove: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var browsePath by remember { mutableStateOf("/") }
+    var folders by remember { mutableStateOf<List<VaultFileEntry>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var showCreateSubfolder by remember { mutableStateOf(false) }
+    var pickerError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(browsePath, refreshTick) {
+        isLoading = true
+        pickerError = null
+        folders = listSubdirectories(browsePath)
+        isLoading = false
+    }
+
+    val isSameAsSource = browsePath.equals(sourceDirPath, ignoreCase = true)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(
+                    "ย้าย ${selectedPaths.size} รายการไปยัง...",
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "ปลายทาง: ${if (browsePath == "/") "Root (/)" else browsePath}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (browsePath != "/") {
+                        TextButton(
+                            onClick = {
+                                browsePath = browsePath.substringBeforeLast('/').ifEmpty { "/" }
+                            }
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("ขึ้นโฟลเดอร์บน")
+                        }
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+
+                    TextButton(onClick = { showCreateSubfolder = true }) {
+                        Icon(
+                            Icons.Default.CreateNewFolder,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("โฟลเดอร์ใหม่")
+                    }
+                }
+
+                if (pickerError != null) {
+                    Text(
+                        text = pickerError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                HorizontalDivider()
+
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    }
+                } else if (folders.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(100.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "ไม่มีโฟลเดอร์ย่อยในตำแหน่งนี้",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(folders, key = { it.path }) { folder ->
+                            val blocked = selectedPaths.any { sel ->
+                                folder.path.equals(sel, ignoreCase = true) ||
+                                    folder.path.lowercase().startsWith("${sel.lowercase()}/")
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (blocked) {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !blocked) {
+                                        browsePath = folder.path
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Folder,
+                                        contentDescription = null,
+                                        tint = if (blocked) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = folder.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (blocked) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (blocked) {
+                                            Text(
+                                                text = "โฟลเดอร์นี้กำลังถูกย้าย",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirmMove(browsePath) },
+                enabled = !isSameAsSource
+            ) {
+                Text(if (isSameAsSource) "อยู่โฟลเดอร์นี้อยู่แล้ว" else "ย้ายมาที่นี่")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("ยกเลิก") }
+        }
+    )
+
+    if (showCreateSubfolder) {
+        SimpleInputDialog(
+            title = "สร้างโฟลเดอร์ปลายทางใหม่",
+            label = "ชื่อโฟลเดอร์",
+            initialValue = "",
+            onDismiss = { showCreateSubfolder = false },
+            onConfirm = { name ->
+                showCreateSubfolder = false
+                scope.launch {
+                    val result = onCreateFolder(browsePath, name)
+                    result.onSuccess { createdPath ->
+                        browsePath = createdPath
+                        refreshTick++
+                    }.onFailure { err ->
+                        pickerError = err.message ?: "สร้างโฟลเดอร์ไม่สำเร็จ"
+                    }
+                }
+            }
+        )
     }
 }
 

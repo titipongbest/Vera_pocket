@@ -438,6 +438,67 @@ class ExFatFileSystem private constructor(
     }
 
     @Synchronized
+    override fun move(sourcePath: String, targetDirPath: String) {
+        val srcNorm = normalizePath(sourcePath)
+        val dstDirNorm = normalizePath(targetDirPath)
+        require(srcNorm != "/") { "ไม่สามารถย้าย Root directory ได้" }
+        val srcParent = parentPathOf(srcNorm)
+        val itemName = fileNameOf(srcNorm)
+        if (srcParent.equals(dstDirNorm, ignoreCase = true)) {
+            return
+        }
+        if (dstDirNorm.equals(srcNorm, ignoreCase = true) ||
+            dstDirNorm.lowercase().startsWith("${srcNorm.lowercase()}/")
+        ) {
+            throw IOException("ไม่สามารถย้ายโฟลเดอร์ '$itemName' เข้าไปในตัวมันเองได้")
+        }
+
+        volume.executeAtomicWrite("ExFatMove:$itemName") { writer ->
+            val (srcParentClus, srcParentNoFat) = resolveDirectoryCluster(srcParent)
+            val (dstDirClus, dstDirNoFat) = resolveDirectoryCluster(dstDirNorm)
+
+            val item = findItemInDirectory(srcParentClus, srcParentNoFat, itemName)
+                ?: throw IOException("ไม่พบรายการ '$itemName'")
+
+            if (findItemInDirectory(dstDirClus, dstDirNoFat, itemName) != null) {
+                throw IOException("มีไฟล์หรือโฟลเดอร์ชื่อ '$itemName' อยู่ในโฟลเดอร์ปลายทางแล้ว")
+            }
+
+            val bitmapMeta = cachedBitmapMeta
+                ?: throw IOException("ไม่พบตาราง Allocation Bitmap ของ exFAT")
+            val bitmapBytes = readStreamBytes(
+                bitmapMeta.firstCluster,
+                noFatChain = true,
+                maxBytes = bitmapMeta.byteLength.toInt()
+            )
+
+            // Copy exact raw exFAT directory entry set (preserves timestamps, flags, dataLen, validDataLen, checksum)
+            val srcDirBytes = readStreamBytes(srcParentClus, srcParentNoFat, maxBytes = null)
+            val rawEntrySet = srcDirBytes.copyOfRange(
+                item.startSlot * 32,
+                (item.startSlot + item.slotCount) * 32
+            )
+
+            // 1. Insert entry set into destination directory
+            var dstDirBytes = readStreamBytes(dstDirClus, dstDirNoFat, maxBytes = null)
+            dstDirBytes = insertExFatEntrySet(
+                writer = writer,
+                bitmapMeta = bitmapMeta,
+                bitmapBytes = bitmapBytes,
+                dirCluster = dstDirClus,
+                dirNoFatChain = dstDirNoFat,
+                dirBytes = dstDirBytes,
+                entrySet = rawEntrySet
+            )
+            writeDirectoryStream(writer, dstDirClus, dstDirNoFat, dstDirBytes)
+
+            // 2. Mark old entry set deleted in source parent
+            markExFatSlotsDeleted(srcDirBytes, item.startSlot, item.slotCount)
+            writeDirectoryStream(writer, srcParentClus, srcParentNoFat, srcDirBytes)
+        }
+    }
+
+    @Synchronized
     override fun inspectIntegrity(): FatHealthReport {
         // Verify Primary Boot Region (sector 0) matches Backup Boot Region (logical sector 12)
         val boot0 = volume.readPlainSector(partitionStartSector512)

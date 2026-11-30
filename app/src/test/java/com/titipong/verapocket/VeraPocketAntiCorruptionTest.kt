@@ -389,6 +389,64 @@ class VeraPocketAntiCorruptionTest {
         }
     }
 
+    @Test
+    fun testMoveFilesAndSubdirectoriesAndRecursiveDelete() {
+        val journalDir = Files.createTempDirectory("vp_move_delete_test").toFile()
+        val containerSize = 2L * 1024L * 1024L
+        val rawBytes = ByteArray(containerSize.toInt())
+        val fastIter = 1000
+
+        GuardedVeraCryptVolume.createContainer(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://move_test.hc"),
+            totalContainerBytes = containerSize,
+            password = "move-test-password".toCharArray(),
+            overrideIterations = fastIter
+        )
+
+        val payloadA = ByteArray(4096) { (it * 19 + 7).toByte() }
+        val payloadB = "ไฟล์ภาษาไทยในโฟลเดอร์ย่อย".toByteArray(Charsets.UTF_8)
+
+        GuardedVeraCryptVolume.open(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://move_test.hc"),
+            password = "move-test-password".toCharArray(),
+            journalDir = journalDir,
+            readOnlyShield = false,
+            overrideIterations = fastIter
+        ).use { vol ->
+            val fs = VaultFileSystem.mount(vol)
+            fs.createDirectory("/อัลบั้ม")
+            fs.createDirectory("/คลังเก็บ")
+            fs.writeFile("/photo_01.jpg", payloadA)
+            fs.writeFile("/อัลบั้ม/โน้ตลับ.txt", payloadB)
+
+            // Cannot move a folder into itself
+            assertThrows(IOException::class.java) {
+                fs.move("/อัลบั้ม", "/อัลบั้ม")
+            }
+
+            // Move both a root file and a non-empty subdirectory into /คลังเก็บ
+            fs.move("/photo_01.jpg", "/คลังเก็บ")
+            fs.move("/อัลบั้ม", "/คลังเก็บ")
+
+            assertEquals(listOf("คลังเก็บ"), fs.listDirectory("/").map { it.name })
+            assertArrayEquals(payloadA, fs.readFile("/คลังเก็บ/photo_01.jpg"))
+            assertArrayEquals(payloadB, fs.readFile("/คลังเก็บ/อัลบั้ม/โน้ตลับ.txt"))
+
+            // Move file back to root
+            fs.move("/คลังเก็บ/photo_01.jpg", "/")
+            assertArrayEquals(payloadA, fs.readFile("/photo_01.jpg"))
+            assertTrue(fs.inspectIntegrity().isHealthy)
+
+            // Recursively delete non-empty folder tree /คลังเก็บ
+            fs.deleteRecursive("/คลังเก็บ")
+            assertEquals(listOf("photo_01.jpg"), fs.listDirectory("/").map { it.name })
+            val finalHealth = fs.inspectIntegrity()
+            assertTrue(finalHealth.isHealthy)
+            assertEquals(1, finalHealth.totalFiles)
+            assertEquals(0, finalHealth.totalDirectories)
+        }
+    }
+
     private fun hexToBytes(hex: String): ByteArray {
         val clean = hex.trim()
         return ByteArray(clean.length / 2) { idx ->
