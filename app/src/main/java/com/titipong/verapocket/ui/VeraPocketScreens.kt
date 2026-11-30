@@ -1769,7 +1769,11 @@ private fun VaultExplorerScreen(
                             )
                             Spacer(Modifier.height(4.dp))
                             OutlinedButton(
-                                onClick = { startExportFlow(listOf(preview.entry)) },
+                                onClick = {
+                                    val target = preview.entry
+                                    viewModel.closePreview()
+                                    startExportFlow(listOf(target))
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
