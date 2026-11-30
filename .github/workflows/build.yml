@@ -78,7 +78,9 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Long-Press Multi-Select (Batch Export, Move & Delete)**: Long-press any file or folder to enter selection mode with Select All toggle, batch export to any device folder (including nested subfolders with live progress), instant O(1) atomic move into any vault folder (with inline new-folder creation), and recursive batch delete with confirmation
-            - **Photo & Video Thumbnails (100% RAM-Only)**: Live image & video frame previews in the file browser, wiped immediately on lock
-            - **Open Externally with Device Apps (Seekable Zero-Temp-File Proxy FD)**: Open encrypted videos, photos, PDFs, and docs directly in VLC, MX Player, Google Photos, etc.
-            - **1-Tap Lock from Notification + Filtered Media Multi-Import + 5-Layer Anti-Corruption Guard + exFAT/FAT**
+            - **UI Polish & Edge-to-Edge Fixes (`v1.4.1`)**:
+              - Fixed Home Screen buttons (`เปิด .hc / .vc` / `สร้างใหม่`) so Thai text never wraps or clips
+              - Made the 5-Layer Active Guard card collapsible (tap to expand/hide long description)
+              - Slimmed down the in-vault `Root (/)` breadcrumb bar and removed unused banner padding for maximum file list space
+              - Added `navigationBarsPadding()` to the multi-select bottom bar so **Export / Move / Delete** buttons never overlap the Android navigation bar
+            - **Long-Press Multi-Select + RAM-Only Thumbnails + Zero-Temp-File External Apps + 1-Tap Lock from Notification**

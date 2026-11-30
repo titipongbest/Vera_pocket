@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +57,8 @@ import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PermMedia
@@ -204,6 +207,7 @@ private fun VaultHubScreen(
     viewModel: VaultViewModel
 ) {
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var guardInfoExpanded by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -225,7 +229,9 @@ private fun VaultHubScreen(
                             Text(
                                 text = "Offline VeraCrypt Vault • Anti-Corruption Guard",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -237,48 +243,79 @@ private fun VaultHubScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                MessageBanners(
-                    statusBanner = state.statusBanner,
-                    errorMessage = state.errorMessage,
-                    onDismiss = viewModel::clearMessages
-                )
+            if (state.statusBanner != null || state.errorMessage != null) {
+                item {
+                    MessageBanners(
+                        statusBanner = state.statusBanner,
+                        errorMessage = state.errorMessage,
+                        onDismiss = viewModel::clearMessages
+                    )
+                }
             }
 
             item {
                 Card(
+                    onClick = { guardInfoExpanded = !guardInfoExpanded },
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.primaryContainer
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.HealthAndSafety,
                                 contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "ระบบกัน Container พัง 5 ชั้น",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (guardInfoExpanded) "Active Guard • แตะเพื่อซ่อน" else "Active Guard • แตะเพื่อดูรายละเอียด",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = if (guardInfoExpanded) {
+                                    Icons.Default.KeyboardArrowUp
+                                } else {
+                                    Icons.Default.KeyboardArrowDown
+                                },
+                                contentDescription = if (guardInfoExpanded) "ซ่อนรายละเอียด" else "ขยายรายละเอียด",
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "ระบบกัน Container พัง 5 ชั้น (Active Guard)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "• Read-Only Shield เป็นค่าเริ่มต้น ป้องกันการเผลอเขียนทับ\n" +
-                                "• Pre-Image Write-Ahead Journal (.vpjournal) กู้คืนเซกเตอร์อัตโนมัติหากแบตหมดหรือสาย USB หลุด\n" +
-                                "• สลับใช้ Embedded Backup Header อัตโนมัติหากหัวไฟล์เสียหาย + ซิงก์ตาราง FAT1/FAT2 คู่ขนาน\n" +
-                                "• ทำงานออฟไลน์ 100% (ไม่มีสิทธิ์ INTERNET) และไม่เขียนไฟล์ชั่วคราวลงเครื่อง",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        AnimatedVisibility(visible = guardInfoExpanded) {
+                            Column {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "• Read-Only Shield เป็นค่าเริ่มต้น ป้องกันการเผลอเขียนทับ\n" +
+                                        "• Pre-Image Write-Ahead Journal (.vpjournal) กู้คืนเซกเตอร์อัตโนมัติหากแบตหมดหรือสาย USB หลุด\n" +
+                                        "• สลับใช้ Embedded Backup Header อัตโนมัติหากหัวไฟล์เสียหาย + ซิงก์ตาราง FAT1/FAT2 คู่ขนาน\n" +
+                                        "• ทำงานออฟไลน์ 100% (ไม่มีสิทธิ์ INTERNET) และไม่เขียนไฟล์ชั่วคราวลงเครื่อง",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -286,28 +323,40 @@ private fun VaultHubScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Button(
                         onClick = onPickContainer,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(54.dp)
+                            .heightIn(min = 50.dp)
                     ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("เปิดไฟล์ .hc / .vc")
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "เปิด .hc / .vc",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     OutlinedButton(
                         onClick = { showCreateDialog = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(54.dp)
+                            .heightIn(min = 50.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("สร้างใหม่")
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "สร้างใหม่",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1131,6 +1180,7 @@ private fun VaultExplorerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .navigationBarsPadding()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1138,25 +1188,25 @@ private fun VaultExplorerScreen(
                         Button(
                             onClick = viewModel::requestBatchExport,
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("ส่งออก", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.width(4.dp))
+                            Text("ส่งออก", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = { showMoveDialog = true },
                             enabled = !isReadOnly,
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.DriveFileMove,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text("ย้าย", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.width(4.dp))
+                            Text("ย้าย", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = { showBatchDeleteConfirm = true },
@@ -1165,11 +1215,11 @@ private fun VaultExplorerScreen(
                                 contentColor = MaterialTheme.colorScheme.error
                             ),
                             modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
                         ) {
                             Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("ลบ", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.width(4.dp))
+                            Text("ลบ", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1252,12 +1302,14 @@ private fun VaultExplorerScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            MessageBanners(
-                statusBanner = state.statusBanner,
-                errorMessage = state.errorMessage,
-                onDismiss = viewModel::clearMessages,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-            )
+            if (state.statusBanner != null || state.errorMessage != null) {
+                MessageBanners(
+                    statusBanner = state.statusBanner,
+                    errorMessage = state.errorMessage,
+                    onDismiss = viewModel::clearMessages,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                )
+            }
 
             val pendingJournal = state.shieldStatus?.pendingJournal
             if (pendingJournal != null) {
@@ -1265,11 +1317,11 @@ private fun VaultExplorerScreen(
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
                     shape = MaterialTheme.shapes.small
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Default.Warning, contentDescription = null)
@@ -1286,25 +1338,49 @@ private fun VaultExplorerScreen(
                 }
             }
 
-            // Breadcrumb bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Slim Breadcrumb bar
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                TextButton(onClick = { viewModel.navigateToDirectory("/") }) {
-                    Text("Root (/)", fontWeight = FontWeight.Bold)
-                }
-                val segments = state.currentPath.trim('/').split('/').filter { it.isNotEmpty() }
-                var running = ""
-                for (seg in segments) {
-                    running += "/$seg"
-                    val target = running
-                    Text("/", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = { viewModel.navigateToDirectory(target) }) {
-                        Text(seg)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Root (/)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { viewModel.navigateToDirectory("/") }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    val segments = state.currentPath.trim('/').split('/').filter { it.isNotEmpty() }
+                    var running = ""
+                    for (seg in segments) {
+                        running += "/$seg"
+                        val target = running
+                        Text(
+                            text = "/",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        )
+                        Text(
+                            text = seg,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { viewModel.navigateToDirectory(target) }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
                     }
                 }
             }
@@ -1314,7 +1390,7 @@ private fun VaultExplorerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = 14.dp, vertical = 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1372,7 +1448,7 @@ private fun VaultExplorerScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(filteredEntries, key = { it.path }) { entry ->
