@@ -1242,6 +1242,30 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun searchEntriesInVault(query: String): List<VaultFileEntry> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val session = VaultSessionManager.activeSession.value ?: return emptyList()
+        return withContext(Dispatchers.IO) {
+            val matches = ArrayList<VaultFileEntry>()
+            val visited = HashSet<String>()
+            fun walk(dirPath: String) {
+                if (!visited.add(dirPath)) return
+                val entries = runCatching { session.fileSystem.listDirectory(dirPath) }.getOrDefault(emptyList())
+                for (entry in entries) {
+                    if (entry.name.contains(trimmed, ignoreCase = true)) {
+                        matches.add(entry)
+                    }
+                    if (entry.isDirectory) {
+                        walk(entry.path)
+                    }
+                }
+            }
+            walk("/")
+            matches.sortedWith(compareByDescending<VaultFileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
+        }
+    }
+
     suspend fun createFolderInPicker(parentPath: String, folderName: String): Result<String> {
         val session = VaultSessionManager.activeSession.value
             ?: return Result.failure(IOException("โวลุ่มถูกล็อกแล้ว"))

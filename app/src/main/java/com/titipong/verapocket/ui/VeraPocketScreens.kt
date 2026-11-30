@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Shield
@@ -100,6 +101,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -116,6 +119,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -132,6 +137,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.titipong.verapocket.BuildConfig
 import com.titipong.verapocket.crypto.VeraCryptCipher
 import com.titipong.verapocket.crypto.VeraCryptHash
 import com.titipong.verapocket.fs.FatHealthReport
@@ -225,11 +231,26 @@ private fun VaultHubScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text(
-                                text = "VeraPocket",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "VeraPocket",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = "v${BuildConfig.VERSION_NAME}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Text(
                                 text = "Offline VeraCrypt Vault • Anti-Corruption Guard",
                                 style = MaterialTheme.typography.labelSmall,
@@ -486,6 +507,29 @@ private fun VaultHubScreen(
                             }
                         }
                     }
+                }
+            }
+
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "VeraPocket v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "By NorthXbar",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
@@ -1026,6 +1070,26 @@ private fun VaultExplorerScreen(
     var showBatchExportTargetDialog by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
 
+    var isSearchVisible by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchAllFolders by remember { mutableStateOf(false) }
+    var globalSearchResults by remember { mutableStateOf<List<VaultFileEntry>>(emptyList()) }
+    val searchFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(isSearchVisible) {
+        if (isSearchVisible) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(isSearchVisible, searchAllFolders, searchQuery, state.directoryEntries) {
+        if (isSearchVisible && searchAllFolders && searchQuery.isNotBlank()) {
+            globalSearchResults = viewModel.searchEntriesInVault(searchQuery)
+        } else {
+            globalSearchResults = emptyList()
+        }
+    }
+
     val importVisualMediaLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
     ) { uris ->
@@ -1040,8 +1104,21 @@ private fun VaultExplorerScreen(
 
     val isReadOnly = state.shieldStatus?.isReadOnlyShieldActive ?: true
     val isSelectionMode = state.selectedPaths.isNotEmpty()
-    val filteredEntries = remember(state.directoryEntries, state.activeMediaFilter) {
-        state.directoryEntries.filter { MediaFileClassifier.matchesFilter(it, state.activeMediaFilter) }
+    val trimmedQuery = searchQuery.trim()
+    val usingGlobalSearch = isSearchVisible && searchAllFolders && trimmedQuery.isNotEmpty()
+    val filteredEntries = remember(
+        state.directoryEntries,
+        state.activeMediaFilter,
+        isSearchVisible,
+        trimmedQuery,
+        usingGlobalSearch,
+        globalSearchResults
+    ) {
+        val base = if (usingGlobalSearch) globalSearchResults else state.directoryEntries
+        base.filter { entry ->
+            MediaFileClassifier.matchesFilter(entry, state.activeMediaFilter) &&
+                (!isSearchVisible || trimmedQuery.isEmpty() || entry.name.contains(trimmedQuery, ignoreCase = true))
+        }
     }
     val allVisibleSelected = remember(filteredEntries, state.selectedPaths) {
         filteredEntries.isNotEmpty() && filteredEntries.all { it.path in state.selectedPaths }
@@ -1052,18 +1129,24 @@ private fun VaultExplorerScreen(
     val videoCount = remember(state.directoryEntries) {
         state.directoryEntries.count { !it.isDirectory && MediaFileClassifier.isVideo(it.name) }
     }
-    val siblingImages = remember(state.directoryEntries) {
-        state.directoryEntries.filter { !it.isDirectory && MediaFileClassifier.isImage(it.name) }
+    val siblingImages = remember(filteredEntries) {
+        filteredEntries.filter { !it.isDirectory && MediaFileClassifier.isImage(it.name) }
     }
-    val siblingVideos = remember(state.directoryEntries) {
-        state.directoryEntries.filter { !it.isDirectory && MediaFileClassifier.isVideo(it.name) }
+    val siblingVideos = remember(filteredEntries) {
+        filteredEntries.filter { !it.isDirectory && MediaFileClassifier.isVideo(it.name) }
     }
 
     BackHandler(enabled = isSelectionMode && state.previewContent == null) {
         viewModel.clearSelection()
     }
 
-    BackHandler(enabled = !isSelectionMode && state.currentPath != "/" && state.previewContent == null) {
+    BackHandler(enabled = !isSelectionMode && isSearchVisible && state.previewContent == null) {
+        isSearchVisible = false
+        searchQuery = ""
+        searchAllFolders = false
+    }
+
+    BackHandler(enabled = !isSelectionMode && !isSearchVisible && state.currentPath != "/" && state.previewContent == null) {
         viewModel.navigateUp()
     }
 
@@ -1109,6 +1192,50 @@ private fun VaultExplorerScreen(
                         }
                     }
                 )
+            } else if (isSearchVisible) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(
+                            onClick = {
+                                isSearchVisible = false
+                                searchQuery = ""
+                                searchAllFolders = false
+                            }
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "ปิดค้นหา")
+                        }
+                    },
+                    title = {
+                        TextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = {
+                                Text(
+                                    text = if (searchAllFolders) "ค้นหาทั้งตู้..." else "ค้นหาชื่อไฟล์หรือโฟลเดอร์...",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            singleLine = true,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
+                        )
+                    },
+                    actions = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "ล้างคำค้นหา")
+                            }
+                        }
+                    }
+                )
             } else {
                 TopAppBar(
                     title = {
@@ -1123,7 +1250,9 @@ private fun VaultExplorerScreen(
                             Text(
                                 text = "${state.shieldStatus?.cipher?.displayName ?: ""} • ${state.shieldStatus?.hash?.displayName ?: ""}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     },
@@ -1131,7 +1260,11 @@ private fun VaultExplorerScreen(
                         AssistChip(
                             onClick = { viewModel.toggleReadOnlyShield(!isReadOnly) },
                             label = {
-                                Text(if (isReadOnly) "Read-Only" else "Safe Write")
+                                Text(
+                                    text = if (isReadOnly) "Read-Only" else "Safe Write",
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             },
                             leadingIcon = {
                                 Icon(
@@ -1148,14 +1281,30 @@ private fun VaultExplorerScreen(
                                 }
                             )
                         )
-                        IconButton(onClick = viewModel::openHealthInspector) {
+                        IconButton(
+                            onClick = { isSearchVisible = true },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "ค้นหาไฟล์",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(
+                            onClick = viewModel::openHealthInspector,
+                            modifier = Modifier.size(40.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.HealthAndSafety,
                                 contentDescription = "ตรวจสอบสุขภาพคอนเทนเนอร์",
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         }
-                        IconButton(onClick = viewModel::lockVault) {
+                        IconButton(
+                            onClick = viewModel::lockVault,
+                            modifier = Modifier.size(40.dp)
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Lock,
                                 contentDescription = "ล็อกโวลุ่มทันที",
@@ -1389,7 +1538,7 @@ private fun VaultExplorerScreen(
                 }
             }
 
-            // In-app Media Filter bar (All / Photos / Videos / Other)
+            // In-app Media Filter bar (All / Photos / Videos / Other + All-Folders search toggle)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1398,6 +1547,16 @@ private fun VaultExplorerScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isSearchVisible) {
+                    FilterChip(
+                        selected = searchAllFolders,
+                        onClick = { searchAllFolders = !searchAllFolders },
+                        label = { Text("ทุกโฟลเดอร์") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    )
+                }
                 MediaFilter.entries.forEach { filter ->
                     val label = when (filter) {
                         MediaFilter.IMAGES -> "${filter.label} ($imageCount)"
@@ -1429,7 +1588,11 @@ private fun VaultExplorerScreen(
                         modifier = Modifier.padding(24.dp)
                     ) {
                         Icon(
-                            Icons.Default.FolderOpen,
+                            imageVector = if (isSearchVisible && trimmedQuery.isNotEmpty()) {
+                                Icons.Default.Search
+                            } else {
+                                Icons.Default.FolderOpen
+                            },
                             contentDescription = null,
                             modifier = Modifier.size(48.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1437,6 +1600,8 @@ private fun VaultExplorerScreen(
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = when {
+                                isSearchVisible && trimmedQuery.isNotEmpty() ->
+                                    "ไม่พบรายการที่ตรงกับ \"$trimmedQuery\""
                                 state.directoryEntries.isNotEmpty() ->
                                     "ไม่พบรายการประเภท '${state.activeMediaFilter.label}' ในโฟลเดอร์นี้"
                                 isReadOnly ->
@@ -1462,10 +1627,16 @@ private fun VaultExplorerScreen(
                             canModify = !isReadOnly,
                             isSelectionMode = isSelectionMode,
                             isSelected = isSelected,
+                            showParentPath = usingGlobalSearch,
                             onOpen = {
                                 if (isSelectionMode) {
                                     viewModel.toggleEntrySelection(entry.path)
                                 } else {
+                                    if (entry.isDirectory && usingGlobalSearch) {
+                                        isSearchVisible = false
+                                        searchQuery = ""
+                                        searchAllFolders = false
+                                    }
                                     viewModel.openEntryInMemory(entry)
                                 }
                             },
@@ -1738,6 +1909,7 @@ private fun VaultEntryRow(
     canModify: Boolean,
     isSelectionMode: Boolean,
     isSelected: Boolean,
+    showParentPath: Boolean = false,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
     onOpenExternal: () -> Unit,
@@ -1966,8 +2138,14 @@ private fun VaultEntryRow(
                     isVid -> "วิดีโอ • ${formatBytes(entry.sizeBytes)}"
                     else -> formatBytes(entry.sizeBytes)
                 }
+                val parentPrefix = if (showParentPath) {
+                    val parent = entry.path.substringBeforeLast('/').ifEmpty { "/" }
+                    "$parent • "
+                } else {
+                    ""
+                }
                 Text(
-                    text = "$typeTag • ${formatTimestamp(entry.lastModifiedEpochMs)}",
+                    text = "$parentPrefix$typeTag • ${formatTimestamp(entry.lastModifiedEpochMs)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

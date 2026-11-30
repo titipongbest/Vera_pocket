@@ -78,10 +78,7 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Photo Viewer Swipe Navigation (`v1.7.0`)**: Swipe left/right smoothly to switch photos, pinch-to-zoom, pan when zoomed, double-tap to zoom, and single-tap to show/hide menus (plus EXIF auto-rotation)
-            - **Pro In-App Video Player Gestures**:
-              - **Double-tap Left / Right**: Rewind / Forward 5 seconds (stacks on rapid taps with visual indicator)
-              - **Double-tap Center**: Play / Pause toggle
-              - **Horizontal Drag Scrubbing (Real-Time Preview)**: Slide left/right anywhere on the video to scrub quickly with live real-time video frame updates (`SEEK_CLOSEST_SYNC`) and timestamp/delta HUD
-              - **Single-tap Anywhere**: Toggle top & bottom control bars (with 3.5s auto-hide during playback)
+            - **In-Vault Live Search (`v1.8.0`)**: Tap the magnifying glass (`Search`) in the explorer top bar to filter files and folders instantly as you type, with a 1-tap **"ค้นหาทุกโฟลเดอร์"** toggle to search across all subfolders inside the container
+            - **Version Badge & Credit**: Displays live app version (`v${{ steps.ver.outputs.name }}`) and **By NorthXbar** credit cleanly on the Home screen
+            - **Photo Swipe Navigation & Pro Video Player Gestures** (double-tap L/C/R, real-time drag scrub, tap-to-hide controls)
             - **Hardware AES-CE XTS + EXIF 64 KB Fast Thumbnails + Animated 4-Scene Video Thumbnails + Multi-Select + 1-Tap Notification Lock**
