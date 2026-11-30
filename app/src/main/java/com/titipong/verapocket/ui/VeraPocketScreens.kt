@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -127,6 +129,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.titipong.verapocket.crypto.VeraCryptCipher
 import com.titipong.verapocket.crypto.VeraCryptHash
@@ -1772,21 +1776,21 @@ private fun VaultEntryRow(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (isImg || isVid) {
+            if (isImg) {
                 val thumb by produceState<Bitmap?>(
-                    initialValue = VaultThumbnailLoader.getCached(entry),
+                    initialValue = VaultThumbnailLoader.getCachedImage(entry),
                     key1 = entry.path,
                     key2 = entry.sizeBytes,
                     key3 = entry.lastModifiedEpochMs
                 ) {
                     if (value == null) {
-                        value = VaultThumbnailLoader.loadThumbnail(entry)
+                        value = VaultThumbnailLoader.loadImageThumbnail(entry)
                     }
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(56.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
@@ -1801,30 +1805,128 @@ private fun VaultEntryRow(
                         )
                     } else {
                         Icon(
-                            imageVector = if (isImg) Icons.Default.Image else Icons.Default.VideoFile,
+                            imageVector = Icons.Default.Image,
                             contentDescription = null,
-                            tint = if (isImg) {
-                                MaterialTheme.colorScheme.tertiary
-                            } else {
-                                MaterialTheme.colorScheme.secondary
-                            },
+                            tint = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(26.dp)
                         )
                     }
-                    if (isVid) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.58f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
+                }
+            } else if (isVid) {
+                var videoBundle by remember(entry.path, entry.sizeBytes, entry.lastModifiedEpochMs) {
+                    mutableStateOf(VaultThumbnailLoader.getCachedVideo(entry))
+                }
+                LaunchedEffect(entry.path, entry.sizeBytes, entry.lastModifiedEpochMs) {
+                    if (videoBundle == null || videoBundle!!.frames.size <= 1) {
+                        VaultThumbnailLoader.loadVideoPreview(entry) { updated ->
+                            videoBundle = updated
+                        }
+                    }
+                }
+
+                val frames = videoBundle?.frames.orEmpty()
+                var sceneIdx by remember(entry.path) { mutableIntStateOf(0) }
+                LaunchedEffect(entry.path, frames.size) {
+                    if (frames.size > 1) {
+                        sceneIdx = 0
+                        while (true) {
+                            delay(1200L)
+                            sceneIdx = (sceneIdx + 1) % frames.size
+                        }
+                    } else {
+                        sceneIdx = 0
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (frames.isNotEmpty()) {
+                        val safeIdx = sceneIdx.coerceIn(frames.indices)
+                        Crossfade(
+                            targetState = safeIdx,
+                            animationSpec = tween(durationMillis = 350),
+                            label = "videoThumbScene"
+                        ) { idx ->
+                            val bmp = frames.getOrNull(idx) ?: frames.first()
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = entry.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.VideoFile,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+
+                    // Play badge centered
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.52f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+
+                    // Bottom bar: scene dots + duration pill
+                    val durationMs = videoBundle?.durationMs ?: 0L
+                    if (frames.size > 1 || durationMs > 0L) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .padding(horizontal = 3.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            if (frames.size > 1) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    for (d in frames.indices) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(3.5.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (d == sceneIdx % frames.size) {
+                                                        Color.White
+                                                    } else {
+                                                        Color.White.copy(alpha = 0.35f)
+                                                    }
+                                                )
+                                        )
+                                    }
+                                }
+                            } else {
+                                Spacer(Modifier.width(1.dp))
+                            }
+                            if (durationMs > 0L) {
+                                Text(
+                                    text = formatDurationShort(durationMs),
+                                    color = Color.White,
+                                    fontSize = 8.5.sp,
+                                    lineHeight = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -2502,4 +2604,16 @@ private fun formatBytes(bytes: Long): String {
 private fun formatTimestamp(epochMs: Long): String {
     if (epochMs <= 0L) return "-"
     return SimpleDateFormat("dd MMM yyyy HH:mm", Locale.getDefault()).format(Date(epochMs))
+}
+
+private fun formatDurationShort(durationMs: Long): String {
+    val totalSec = (durationMs / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%d:%02d", m, s)
+    }
 }

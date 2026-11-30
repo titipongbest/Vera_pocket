@@ -447,6 +447,61 @@ class VeraPocketAntiCorruptionTest {
         }
     }
 
+    @Test
+    fun testBulkHardwareAesXtsAndCoalescedFatRead() {
+        val keys = ByteArray(64) { idx -> ((idx * 17 + 13) and 0xFF).toByte() }
+        val original = ByteArray(128 * 512) { idx -> ((idx * 31 + 5) and 0xFF).toByte() }
+        val bulkBuf = original.copyOf()
+        val perSectorBuf = original.copyOf()
+
+        XtsEngine(VeraCryptCipher.AES_256, keys).use { xts ->
+            // Bulk encrypt all 128 sectors in one call
+            xts.encryptBuffer(bulkBuf, 0, bulkBuf.size, startDataUnitNo = 1024L)
+            // Sector-by-sector encrypt
+            for (s in 0 until 128) {
+                xts.encryptBuffer(perSectorBuf, s * 512, 512, startDataUnitNo = 1024L + s)
+            }
+            assertArrayEquals("Bulk AES-XTS must match sector-by-sector bit-for-bit", perSectorBuf, bulkBuf)
+
+            xts.decryptBuffer(bulkBuf, 0, bulkBuf.size, startDataUnitNo = 1024L)
+            assertArrayEquals(original, bulkBuf)
+        }
+
+        // Verify coalesced multi-cluster readFile + 64KB read-ahead openFileReader on 300 KB file
+        val journalDir = Files.createTempDirectory("vp_coalesce_test").toFile()
+        val containerSize = 4L * 1024L * 1024L
+        val rawBytes = ByteArray(containerSize.toInt())
+        val fastIter = 1000
+        GuardedVeraCryptVolume.createContainer(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://coalesce.hc"),
+            totalContainerBytes = containerSize,
+            password = "fast-thumb-pass".toCharArray(),
+            overrideIterations = fastIter
+        )
+        val bigPhoto = ByteArray(310_000) { idx -> ((idx * 23 + 7) and 0xFF).toByte() }
+        GuardedVeraCryptVolume.open(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://coalesce.hc"),
+            password = "fast-thumb-pass".toCharArray(),
+            journalDir = journalDir,
+            readOnlyShield = false,
+            overrideIterations = fastIter
+        ).use { vol ->
+            val fs = VaultFileSystem.mount(vol)
+            fs.writeFile("/large_photo.jpg", bigPhoto)
+            assertArrayEquals(bigPhoto, fs.readFile("/large_photo.jpg"))
+
+            fs.openFileReader("/large_photo.jpg").use { reader ->
+                val head64k = ByteArray(65_536)
+                assertEquals(65_536, reader.readAt(0L, head64k, 0, head64k.size))
+                assertArrayEquals(bigPhoto.copyOfRange(0, 65_536), head64k)
+
+                val crossWindow = ByteArray(80_000)
+                assertEquals(80_000, reader.readAt(100_000L, crossWindow, 0, crossWindow.size))
+                assertArrayEquals(bigPhoto.copyOfRange(100_000, 180_000), crossWindow)
+            }
+        }
+    }
+
     private fun hexToBytes(hex: String): ByteArray {
         val clean = hex.trim()
         return ByteArray(clean.length / 2) { idx ->

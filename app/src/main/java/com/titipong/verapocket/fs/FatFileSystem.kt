@@ -331,13 +331,24 @@ class FatFileSystem private constructor(
 
         val out = ByteArray(entry.sizeBytes.toInt())
         val chain = getClusterChain(entry.firstCluster)
+        val maxClustersPerRead = (256 * 1024 / clusterSizeBytes).coerceAtLeast(1)
         var copied = 0
-        for (cluster in chain) {
-            if (copied >= out.size) break
-            val clusterBytes = readCluster(cluster)
-            val toCopy = minOf(clusterBytes.size, out.size - copied)
-            System.arraycopy(clusterBytes, 0, out, copied, toCopy)
+        var i = 0
+        while (i < chain.size && copied < out.size) {
+            val startCluster = chain[i]
+            var runLen = 1
+            while (i + runLen < chain.size &&
+                runLen < maxClustersPerRead &&
+                chain[i + runLen] == startCluster + runLen.toLong() &&
+                copied + runLen * clusterSizeBytes < out.size
+            ) {
+                runLen++
+            }
+            val runBytes = readContiguousClusters(startCluster, runLen)
+            val toCopy = minOf(runBytes.size, out.size - copied)
+            System.arraycopy(runBytes, 0, out, copied, toCopy)
             copied += toCopy
+            i += runLen
         }
         return out
     }
@@ -357,9 +368,11 @@ class FatFileSystem private constructor(
         }
         val fileLength = entry.sizeBytes
         val clusSize = clusterSizeBytes
+        val readAheadClusters = (64 * 1024 / clusSize).coerceIn(1, 64)
         return object : VaultFileReader {
             override val sizeBytes: Long = fileLength
-            private var cachedIdx: Int = -1
+            private var cachedStartIdx: Int = -1
+            private var cachedCount: Int = 0
             private var cachedData: ByteArray? = null
             @Volatile
             private var closed = false
@@ -375,17 +388,28 @@ class FatFileSystem private constructor(
                     val idx = (curPos / clusSize).toInt()
                     if (idx >= chain.size) break
                     val inClusterOff = (curPos % clusSize).toInt()
-                    val data = if (cachedIdx == idx && cachedData != null) {
-                        cachedData!!
-                    } else {
-                        val fresh = readCluster(chain[idx])
+
+                    if (cachedData == null || idx < cachedStartIdx || idx >= cachedStartIdx + cachedCount) {
+                        val startClus = chain[idx]
+                        var runLen = 1
+                        while (idx + runLen < chain.size &&
+                            runLen < readAheadClusters &&
+                            chain[idx + runLen] == startClus + runLen.toLong()
+                        ) {
+                            runLen++
+                        }
+                        val fresh = readContiguousClusters(startClus, runLen)
                         cachedData?.let { com.titipong.verapocket.crypto.SecureBytes.wipe(it) }
-                        cachedIdx = idx
+                        cachedStartIdx = idx
+                        cachedCount = runLen
                         cachedData = fresh
-                        fresh
                     }
-                    val step = minOf(maxToRead - totalRead, clusSize - inClusterOff)
-                    System.arraycopy(data, inClusterOff, buffer, offset + totalRead, step)
+
+                    val data = cachedData!!
+                    val baseInCache = (idx - cachedStartIdx) * clusSize + inClusterOff
+                    val availInCache = data.size - baseInCache
+                    val step = minOf(maxToRead - totalRead, availInCache)
+                    System.arraycopy(data, baseInCache, buffer, offset + totalRead, step)
                     totalRead += step
                     curPos += step.toLong()
                 }
@@ -397,7 +421,8 @@ class FatFileSystem private constructor(
                 closed = true
                 cachedData?.let { com.titipong.verapocket.crypto.SecureBytes.wipe(it) }
                 cachedData = null
-                cachedIdx = -1
+                cachedStartIdx = -1
+                cachedCount = 0
             }
         }
     }
@@ -1047,9 +1072,11 @@ class FatFileSystem private constructor(
         return partitionStartSector512 + (logSec * subSectorsPerLogical)
     }
 
-    private fun readCluster(cluster: Long): ByteArray {
-        val start512 = clusterToFirstSector512(cluster)
-        val count512 = clusterSizeBytes / 512
+    private fun readCluster(cluster: Long): ByteArray = readContiguousClusters(cluster, 1)
+
+    private fun readContiguousClusters(startCluster: Long, clusterCount: Int): ByteArray {
+        val start512 = clusterToFirstSector512(startCluster)
+        val count512 = clusterCount * (clusterSizeBytes / 512)
         return volume.readPlainSectors(start512, count512)
     }
 

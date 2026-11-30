@@ -181,9 +181,16 @@ class ExFatFileSystem private constructor(
         } else {
             emptyList()
         }
+        val totalClusterCount = if (contiguous && fileLength > 0L) {
+            ((fileLength + clusSize - 1L) / clusSize).toInt()
+        } else {
+            chain.size
+        }
+        val readAheadClusters = (64 * 1024 / clusSize).coerceIn(1, 64)
         return object : VaultFileReader {
             override val sizeBytes: Long = fileLength
-            private var cachedCluster: Long = -1L
+            private var cachedStartIdx: Int = -1
+            private var cachedCount: Int = 0
             private var cachedData: ByteArray? = null
             @Volatile
             private var closed = false
@@ -197,24 +204,35 @@ class ExFatFileSystem private constructor(
                 var curPos = position
                 while (totalRead < maxToRead) {
                     val idx = (curPos / clusSize).toInt()
-                    val targetCluster = if (contiguous) {
-                        firstClus + idx.toLong()
-                    } else {
-                        if (idx >= chain.size) break
-                        chain[idx]
-                    }
+                    if (idx >= totalClusterCount) break
                     val inClusterOff = (curPos % clusSize).toInt()
-                    val data = if (cachedCluster == targetCluster && cachedData != null) {
-                        cachedData!!
-                    } else {
-                        val fresh = readCluster(targetCluster)
+
+                    if (cachedData == null || idx < cachedStartIdx || idx >= cachedStartIdx + cachedCount) {
+                        val startClus = if (contiguous) firstClus + idx.toLong() else chain[idx]
+                        val runLen = if (contiguous) {
+                            minOf(readAheadClusters, totalClusterCount - idx)
+                        } else {
+                            var r = 1
+                            while (idx + r < chain.size &&
+                                r < readAheadClusters &&
+                                chain[idx + r] == startClus + r.toLong()
+                            ) {
+                                r++
+                            }
+                            r
+                        }
+                        val fresh = readContiguousClusters(startClus, runLen)
                         cachedData?.let { com.titipong.verapocket.crypto.SecureBytes.wipe(it) }
-                        cachedCluster = targetCluster
+                        cachedStartIdx = idx
+                        cachedCount = runLen
                         cachedData = fresh
-                        fresh
                     }
-                    val step = minOf(maxToRead - totalRead, clusSize - inClusterOff)
-                    System.arraycopy(data, inClusterOff, buffer, offset + totalRead, step)
+
+                    val data = cachedData!!
+                    val baseInCache = (idx - cachedStartIdx) * clusSize + inClusterOff
+                    val availInCache = data.size - baseInCache
+                    val step = minOf(maxToRead - totalRead, availInCache)
+                    System.arraycopy(data, baseInCache, buffer, offset + totalRead, step)
                     totalRead += step
                     curPos += step.toLong()
                 }
@@ -226,7 +244,8 @@ class ExFatFileSystem private constructor(
                 closed = true
                 cachedData?.let { com.titipong.verapocket.crypto.SecureBytes.wipe(it) }
                 cachedData = null
-                cachedCluster = -1L
+                cachedStartIdx = -1
+                cachedCount = 0
             }
         }
     }
@@ -813,13 +832,24 @@ class ExFatFileSystem private constructor(
 
         val totalBufBytes = maxBytes ?: (clusters.size * clusterSizeBytes)
         val out = ByteArray(totalBufBytes)
+        val maxClustersPerRead = (256 * 1024 / clusterSizeBytes).coerceAtLeast(1)
         var copied = 0
-        for (c in clusters) {
-            if (copied >= out.size) break
-            val clusData = readCluster(c)
-            val step = minOf(clusData.size, out.size - copied)
-            System.arraycopy(clusData, 0, out, copied, step)
+        var i = 0
+        while (i < clusters.size && copied < out.size) {
+            val startClus = clusters[i]
+            var runLen = 1
+            while (i + runLen < clusters.size &&
+                runLen < maxClustersPerRead &&
+                clusters[i + runLen] == startClus + runLen.toLong() &&
+                copied + runLen * clusterSizeBytes < out.size
+            ) {
+                runLen++
+            }
+            val runData = readContiguousClusters(startClus, runLen)
+            val step = minOf(runData.size, out.size - copied)
+            System.arraycopy(runData, 0, out, copied, step)
             copied += step
+            i += runLen
         }
         return out
     }
@@ -937,9 +967,11 @@ class ExFatFileSystem private constructor(
         return partitionStartSector512 + (logSec * subSectorsPerLogical)
     }
 
-    private fun readCluster(cluster: Long): ByteArray {
-        val start512 = clusterToFirstSector512(cluster)
-        return volume.readPlainSectors(start512, clusterSizeBytes / 512)
+    private fun readCluster(cluster: Long): ByteArray = readContiguousClusters(cluster, 1)
+
+    private fun readContiguousClusters(startCluster: Long, clusterCount: Int): ByteArray {
+        val start512 = clusterToFirstSector512(startCluster)
+        return volume.readPlainSectors(start512, clusterCount * (clusterSizeBytes / 512))
     }
 
     private fun writeCluster(
