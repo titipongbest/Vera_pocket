@@ -1,11 +1,13 @@
 package com.titipong.verapocket.ui
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -144,10 +146,26 @@ import com.titipong.verapocket.crypto.VeraCryptHash
 import com.titipong.verapocket.fs.FatHealthReport
 import com.titipong.verapocket.fs.VaultFileEntry
 import com.titipong.verapocket.guard.VolumeShieldStatus
+import com.titipong.verapocket.provider.VaultExternalFileProvider
 import com.titipong.verapocket.service.RecentContainerItem
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private class CreateDocumentWithMimeContract : ActivityResultContract<Pair<String, String>, Uri?>() {
+    override fun createIntent(context: Context, input: Pair<String, String>): Intent {
+        val (fileName, mimeType) = input
+        return Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mimeType
+            putExtra(Intent.EXTRA_TITLE, fileName)
+        }
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? {
+        return if (resultCode == android.app.Activity.RESULT_OK) intent?.data else null
+    }
+}
 
 @Composable
 fun VeraPocketApp(
@@ -161,7 +179,7 @@ fun VeraPocketApp(
     }
 
     val exportFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+        contract = CreateDocumentWithMimeContract()
     ) { uri ->
         viewModel.completeExportEntry(uri)
     }
@@ -181,7 +199,8 @@ fun VeraPocketApp(
     LaunchedEffect(state.pendingExportEntry) {
         val entry = state.pendingExportEntry
         if (entry != null) {
-            exportFileLauncher.launch(entry.name)
+            val mime = VaultExternalFileProvider.exportSafeMimeType(entry.name)
+            exportFileLauncher.launch(entry.name to mime)
         }
     }
 
@@ -1105,8 +1124,10 @@ private fun VaultExplorerScreen(
         }
     }
 
+    // Use OpenMultipleDocuments filtered to image/* & video/* instead of Android Photo Picker
+    // (PickMultipleVisualMedia redacts OpenableColumns.DISPLAY_NAME into numeric IDs like 1000338827.jpg)
     val importVisualMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
+        contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.importExternalFiles(uris)
     }
@@ -1405,9 +1426,7 @@ private fun VaultExplorerScreen(
                             SmallFloatingActionButton(
                                 onClick = {
                                     fabExpanded = false
-                                    importVisualMediaLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                    )
+                                    importVisualMediaLauncher.launch(arrayOf("image/*", "video/*"))
                                 }
                             ) {
                                 Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {

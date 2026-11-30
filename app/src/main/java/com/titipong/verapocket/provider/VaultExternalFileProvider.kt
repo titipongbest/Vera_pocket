@@ -105,6 +105,30 @@ class VaultExternalFileProvider : ContentProvider() {
                     ?: "application/octet-stream"
             }
         }
+
+        /**
+         * Returns a MIME type that matches Android's [MimeTypeMap] for [fileName]'s exact extension.
+         *
+         * AOSP's `FileUtils.splitFileName` (used by both SAF `DocumentsContract.createDocument` and
+         * `MediaStore.Downloads.insert`) compares the caller's MIME type against
+         * `MimeTypeMap.getMimeTypeFromExtension(ext)` (defaulting to `"application/octet-stream"` when
+         * unknown). Passing a mismatched MIME type causes Android to append a duplicate extension or
+         * `.bin` (e.g. `photo.jpg.bin`). Returning the system-recognized MIME for the file's extension
+         * guarantees the exported filename and extension stay 100% identical to the original.
+         */
+        fun exportSafeMimeType(fileName: String): String {
+            val dotIdx = fileName.lastIndexOf('.')
+            if (dotIdx > 0 && dotIdx < fileName.length - 1) {
+                val ext = fileName.substring(dotIdx + 1).lowercase(Locale.US)
+                val systemMime = runCatching {
+                    MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext)
+                }.getOrNull()
+                if (!systemMime.isNullOrBlank()) {
+                    return systemMime
+                }
+            }
+            return "application/octet-stream"
+        }
     }
 
     override fun onCreate(): Boolean = true

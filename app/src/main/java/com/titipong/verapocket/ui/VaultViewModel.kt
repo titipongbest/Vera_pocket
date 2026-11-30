@@ -729,17 +729,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
                             if (deletedViaSaf) {
                                 directDeleted++
-                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                val mappedMediaUri = runCatching {
-                                    MediaStore.getMediaUri(ctx, uri)
-                                }.getOrNull()
+                            } else {
+                                val mappedMediaUri = resolveMediaStoreUri(ctx, item)
                                 if (mappedMediaUri != null) {
-                                    mediaStoreUrisToRequest.add(mappedMediaUri)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        mediaStoreUrisToRequest.add(mappedMediaUri)
+                                    } else {
+                                        val rows = runCatching { resolver.delete(mappedMediaUri, null, null) }.getOrDefault(0)
+                                        if (rows > 0) directDeleted++ else failedCount++
+                                    }
                                 } else {
                                     failedCount++
                                 }
-                            } else {
-                                failedCount++
                             }
                         }
                     }
@@ -804,6 +805,28 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         if (uri.authority == "media" && !path.contains("picker")) {
             return uri
         }
+        // Try official MediaStore mapping first (handles MediaDocumentsProvider & ExternalStorageProvider on API 29+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val mapped = runCatching { MediaStore.getMediaUri(context, uri) }.getOrNull()
+            if (mapped != null) return mapped
+        }
+        // Parse com.android.providers.media.documents IDs like "image:1000338827", "video:1000338827"
+        if (uri.authority == "com.android.providers.media.documents" && DocumentsContract.isDocumentUri(context, uri)) {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull().orEmpty()
+            val parts = docId.split(':', limit = 2)
+            if (parts.size == 2) {
+                val id = parts[1].toLongOrNull()
+                if (id != null) {
+                    val collection = when (parts[0]) {
+                        "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                        else -> MediaStore.Files.getContentUri("external")
+                    }
+                    return ContentUris.withAppendedId(collection, id)
+                }
+            }
+        }
         // Photo Picker URI: content://media/picker/.../media/<numeric_id>
         val numericId = uri.lastPathSegment?.toLongOrNull()
         if (numericId != null) {
@@ -818,11 +841,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
             return ContentUris.withAppendedId(collection, numericId)
         }
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching { MediaStore.getMediaUri(context, uri) }.getOrNull()
-        } else {
-            null
-        }
+        return null
     }
 
     fun deleteEntry(entry: VaultFileEntry) {
@@ -1099,7 +1118,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             } else {
                                 "$baseRelDir/${task.relativeSegments.joinToString("/")}"
                             }
-                            val mime = VaultExternalFileProvider.guessMimeType(task.fileName)
+                            val mime = VaultExternalFileProvider.exportSafeMimeType(task.fileName)
                             val values = ContentValues().apply {
                                 put(MediaStore.MediaColumns.DISPLAY_NAME, task.fileName)
                                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
@@ -1243,7 +1262,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                             val targetParent = ensureSubdir(rootDoc, task.relativeSegments)
-                            val mime = VaultExternalFileProvider.guessMimeType(task.fileName)
+                            val mime = VaultExternalFileProvider.exportSafeMimeType(task.fileName)
                             val created = targetParent.createFile(mime, task.fileName)
                                 ?: throw IOException("ไม่สามารถสร้างไฟล์ '${task.fileName}' ในปลายทางได้")
 
@@ -1717,20 +1736,96 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun resolveDisplayName(uri: Uri): String {
-        val resolver = getApplication<Application>().contentResolver
+        return resolveDisplayNameOrNull(uri)?.ifBlank { "vault.hc" } ?: "vault.hc"
+    }
+
+    private fun resolveDisplayNameOrNull(uri: Uri): String? {
+        val ctx = getApplication<Application>()
+        val resolver = ctx.contentResolver
+        var candidate: String? = null
+
+        // 1. Standard OpenableColumns.DISPLAY_NAME query
         runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { cursor ->
                     if (cursor.moveToFirst()) {
                         val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (idx >= 0) {
-                            val name = cursor.getString(idx)
-                            if (!name.isNullOrBlank()) return name
+                            candidate = cursor.getString(idx)?.takeIf { it.isNotBlank() }
                         }
                     }
                 }
         }
-        return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "vault.hc" } ?: "vault.hc"
+
+        // 2. Fallback to DocumentFile display name
+        if (candidate.isNullOrBlank()) {
+            candidate = runCatching { DocumentFile.fromSingleUri(ctx, uri)?.name }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+        }
+
+        // 3. If the provider returned a redacted numeric Media ID (e.g. "1000338827.jpg") or doc ID
+        //    (e.g. "image:1000338827"), try resolving the real original DISPLAY_NAME from MediaStore
+        if (candidate.isNullOrBlank() || looksLikeNumericMediaId(candidate!!)) {
+            val mediaUri = resolveMediaStoreUriForNameLookup(ctx, uri)
+            if (mediaUri != null) {
+                val realMediaName = runCatching {
+                    resolver.query(mediaUri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                                if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                            } else {
+                                null
+                            }
+                        }
+                }.getOrNull()
+                if (!realMediaName.isNullOrBlank() && !looksLikeNumericMediaId(realMediaName)) {
+                    return realMediaName
+                }
+            }
+        }
+
+        if (!candidate.isNullOrBlank()) {
+            return candidate
+        }
+
+        // 4. Last-resort fallback from URI path segment (stripping SAF prefixes like "primary:DCIM/...")
+        return uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.substringAfterLast(':')
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun looksLikeNumericMediaId(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.contains(':') && trimmed.substringAfter(':').all { it.isDigit() }) return true
+        val stem = if (trimmed.contains('.')) trimmed.substringBeforeLast('.') else trimmed
+        return stem.length >= 6 && stem.all { it.isDigit() }
+    }
+
+    private fun resolveMediaStoreUriForNameLookup(context: Context, uri: Uri): Uri? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val mapped = runCatching { MediaStore.getMediaUri(context, uri) }.getOrNull()
+            if (mapped != null) return mapped
+        }
+        if (uri.authority == "com.android.providers.media.documents" && DocumentsContract.isDocumentUri(context, uri)) {
+            val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull().orEmpty()
+            val parts = docId.split(':', limit = 2)
+            if (parts.size == 2) {
+                val id = parts[1].toLongOrNull()
+                if (id != null) {
+                    val collection = when (parts[0]) {
+                        "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                        else -> MediaStore.Files.getContentUri("external")
+                    }
+                    return ContentUris.withAppendedId(collection, id)
+                }
+            }
+        }
+        return null
     }
 
     private fun notifyDocumentsProviderRootsChanged() {
@@ -1744,9 +1839,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun resolveMediaSafeFileName(uri: Uri, index: Int): String {
-        val baseName = resolveDisplayName(uri).replace(Regex("[/\\\\:*?\"<>|]"), "_")
-        if (baseName.contains('.') && baseName.substringAfterLast('.').length in 1..6) {
-            return baseName
+        val rawName = resolveDisplayNameOrNull(uri)
+            ?.replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), "_")
+            ?.trim()
+            ?.trimEnd('.')
+            .orEmpty()
+        if (rawName.isNotBlank()) {
+            val dotIdx = rawName.lastIndexOf('.')
+            if (dotIdx > 0 && dotIdx < rawName.length - 1) {
+                val ext = rawName.substring(dotIdx + 1)
+                if (ext.length in 1..12 && ext.all { it.isLetterOrDigit() }) {
+                    return rawName
+                }
+            }
         }
         val mime = getApplication<Application>().contentResolver.getType(uri)
         val ext = mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
@@ -1755,7 +1860,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 mime?.startsWith("video/") == true -> "mp4"
                 else -> null
             }
-        val cleanBase = if (baseName.isBlank() || baseName == "vault.hc") "media_$index" else baseName
+        val cleanBase = rawName.ifBlank { "file_$index" }
         return if (ext != null) "$cleanBase.$ext" else cleanBase
     }
 
