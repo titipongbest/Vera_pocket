@@ -77,7 +77,7 @@ jobs:
           files: out/VeraPocket-v${{ steps.ver.outputs.name }}.apk
           make_latest: true
           body: |
-            Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android *(signed with official VeraPocket Release Key)*.
-            - **Reliable Lock Notification Bar Fix (`v2.4.2`)**: Upgraded to high-visibility zero-sound channel (`verapocket_vault_lock_v3`), removed `.setSilent(true)` suppression (so Samsung One UI / Xiaomi HyperOS / Android 14–15 always display the 1-tap **"ล็อกทันที (Lock)"** button prominently in the shade & status bar), added direct `NotificationManager` fallback, auto-repost on permission grant/resume, and a 1-tap **"เปิดแจ้งเตือน"** banner inside the unlocked vault if notifications are turned off
-            - **Preserve Original File Dates on Import & Export (`v2.4.1`)**: Preserves original Created/Taken & Last Modified dates in FAT & exFAT across import, rename, move, and export, with full non-truncated dates in file rows and File Details
-            - **In-Place Atomic Rename, Rich Details, Media3 Video Player & Zero-Temp-File PDF Viewer**: Tap `⋮` to rename or inspect any file/folder, HDR/HEVC/MKV/WebM playback, RAM-only PDF reader, silky photo swiping, built-in multi-select import & custom export pickers, and `By NorthXbar` credit
+            Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android *(signed with official VeraPocket Release Key — updates seamlessly over v2.4.2)*.
+            - **Home Screen UI Polish (`v2.4.3`)**: Updated the main open button label from `เปิด .hc / .vc` to **`เปิด VeraCrypt`** for a cleaner, more intuitive home screen
+            - **Reliable Lock Notification Bar (`v2.4.2`)**: High-visibility zero-sound channel (`verapocket_vault_lock_v3`) so the 1-tap **"ล็อกทันที (Lock)"** button always shows prominently on Android 13–15 / Samsung One UI / HyperOS, plus 1-tap **"เปิดแจ้งเตือน"** banner if notifications are off
+            - **Original File Dates + Rename/Details + Media3 Video + Zero-Temp-File PDF Viewer**: Preserves Created & Modified dates on import/export, atomic rename, rich details, HDR/HEVC/MKV/WebM playback, RAM-only PDF reader, built-in multi-select import & custom export pickers, and `By NorthXbar` credit

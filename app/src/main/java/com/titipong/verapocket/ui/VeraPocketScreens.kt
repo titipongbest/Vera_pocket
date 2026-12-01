@@ -399,7 +399,7 @@ private fun VaultHubScreen(
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "เปิด .hc / .vc",
+                            text = "เปิด VeraCrypt",
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
