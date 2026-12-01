@@ -2490,10 +2490,18 @@ private fun VaultEntryRow(
                     ""
                 }
                 Text(
-                    text = "$parentPrefix$typeTag • ${formatTimestamp(entry.lastModifiedEpochMs)}",
+                    text = "$parentPrefix$typeTag",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = formatTimestamp(entry.lastModifiedEpochMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2761,7 +2769,8 @@ private fun FileDetailsDialog(
                         "${formatBytes(entry.sizeBytes)} (${String.format(Locale.US, "%,d", entry.sizeBytes)} ไบต์)"
                     )
                 }
-                DetailInfoRow("แก้ไขล่าสุด", formatTimestampFull(entry.lastModifiedEpochMs))
+                DetailInfoRow("วันที่สร้าง", formatTimestampFull(entry.createdEpochMs))
+                DetailInfoRow("วันที่แก้ไขล่าสุด", formatTimestampFull(entry.lastModifiedEpochMs))
                 details?.let { d ->
                     DetailInfoRow("ระบบไฟล์ / Cluster", "${d.fsKindLabel} • Cluster #${entry.firstCluster}")
                     d.mediaResolution?.let { res ->

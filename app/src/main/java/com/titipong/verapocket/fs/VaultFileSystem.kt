@@ -18,7 +18,8 @@ data class VaultFileEntry(
     val isDirectory: Boolean,
     val sizeBytes: Long,
     val lastModifiedEpochMs: Long,
-    val firstCluster: Long
+    val firstCluster: Long,
+    val createdEpochMs: Long = lastModifiedEpochMs
 )
 
 data class FatHealthReport(
@@ -50,7 +51,12 @@ interface VaultFileSystem {
     fun listDirectory(path: String): List<VaultFileEntry>
     fun readFile(path: String): ByteArray
     fun openFileReader(path: String): VaultFileReader
-    fun writeFile(path: String, content: ByteArray)
+    fun writeFile(
+        path: String,
+        content: ByteArray,
+        lastModifiedEpochMs: Long = System.currentTimeMillis(),
+        createdEpochMs: Long = lastModifiedEpochMs
+    )
     fun createDirectory(path: String)
     fun delete(path: String)
     fun move(sourcePath: String, targetDirPath: String)

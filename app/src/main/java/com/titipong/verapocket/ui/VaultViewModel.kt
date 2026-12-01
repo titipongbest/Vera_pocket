@@ -86,7 +86,9 @@ data class LocalImportCandidate(
     val displayName: String,
     val mimeType: String? = null,
     val contentUri: Uri? = null,
-    val filePath: String? = null
+    val filePath: String? = null,
+    val lastModifiedEpochMs: Long? = null,
+    val createdEpochMs: Long? = null
 )
 
 data class ImportedSourceItem(
@@ -655,8 +657,28 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             else -> null
                         } ?: throw IOException("ไม่สามารถอ่านไฟล์ '$fileName' ได้")
 
+                        val nowMs = System.currentTimeMillis()
+                        val resolvedPair = if (item.lastModifiedEpochMs == null || item.createdEpochMs == null) {
+                            item.contentUri?.let { resolveUriTimestamps(it) }
+                        } else {
+                            null
+                        }
+                        val localFileModMs = item.filePath?.let { File(it).lastModified().takeIf { ts -> ts > 0L } }
+                        val modMs = item.lastModifiedEpochMs?.takeIf { it > 0L }
+                            ?: localFileModMs
+                            ?: resolvedPair?.first?.takeIf { it > 0L }
+                            ?: nowMs
+                        val crtMs = item.createdEpochMs?.takeIf { it > 0L }
+                            ?: resolvedPair?.second?.takeIf { it > 0L }
+                            ?: modMs
+
                         try {
-                            session.fileSystem.writeFile(targetPath, bytes)
+                            session.fileSystem.writeFile(
+                                path = targetPath,
+                                content = bytes,
+                                lastModifiedEpochMs = modMs,
+                                createdEpochMs = crtMs
+                            )
                         } finally {
                             SecureBytes.wipe(bytes)
                         }
@@ -738,10 +760,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         val targetPath = if (base == "/") "/$fileName" else "$base/$fileName"
+                        val (modMs, crtMs) = resolveUriTimestamps(uri)
                         val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                             ?: throw IOException("ไม่สามารถอ่านไฟล์ '$fileName' ได้")
                         try {
-                            session.fileSystem.writeFile(targetPath, bytes)
+                            session.fileSystem.writeFile(
+                                path = targetPath,
+                                content = bytes,
+                                lastModifiedEpochMs = modMs,
+                                createdEpochMs = crtMs
+                            )
                         } finally {
                             SecureBytes.wipe(bytes)
                         }
@@ -1452,7 +1480,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
             runCatching {
                 withContext(Dispatchers.IO) {
-                    data class ExportTask(val vaultPath: String, val relativeSegments: List<String>, val fileName: String)
+                    data class ExportTask(
+                        val vaultPath: String,
+                        val relativeSegments: List<String>,
+                        val fileName: String,
+                        val lastModifiedEpochMs: Long
+                    )
                     val fileTasks = ArrayList<ExportTask>()
 
                     fun collect(entry: VaultFileEntry, parentSegments: List<String>) {
@@ -1463,7 +1496,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                 collect(child, dirSegments)
                             }
                         } else {
-                            fileTasks.add(ExportTask(entry.path, parentSegments, entry.name))
+                            fileTasks.add(ExportTask(entry.path, parentSegments, entry.name, entry.lastModifiedEpochMs))
                         }
                     }
 
@@ -1516,8 +1549,30 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 val doneValues = ContentValues().apply {
                                     put(MediaStore.MediaColumns.IS_PENDING, 0)
+                                    if (task.lastModifiedEpochMs > 0L) {
+                                        put(MediaStore.MediaColumns.DATE_MODIFIED, task.lastModifiedEpochMs / 1000L)
+                                    }
                                 }
                                 resolver.update(itemUri, doneValues, null, null)
+                                if (task.lastModifiedEpochMs > 0L) {
+                                    runCatching {
+                                        @Suppress("DEPRECATION")
+                                        resolver.query(
+                                            itemUri,
+                                            arrayOf(MediaStore.MediaColumns.DATA),
+                                            null,
+                                            null,
+                                            null
+                                        )?.use { c ->
+                                            if (c.moveToFirst()) {
+                                                val path = c.getString(0)
+                                                if (!path.isNullOrBlank()) {
+                                                    File(path).setLastModified(task.lastModifiedEpochMs)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             } catch (writeErr: Throwable) {
                                 runCatching { resolver.delete(itemUri, null, null) }
                                 throw writeErr
@@ -1598,7 +1653,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                         throw IOException("ไม่มีสิทธิ์เขียนลงโฟลเดอร์ '$prettyDest'")
                     }
 
-                    data class ExportTask(val vaultPath: String, val relativeSegments: List<String>, val fileName: String)
+                    data class ExportTask(
+                        val vaultPath: String,
+                        val relativeSegments: List<String>,
+                        val fileName: String,
+                        val lastModifiedEpochMs: Long
+                    )
                     val fileTasks = ArrayList<ExportTask>()
                     val emptyDirs = ArrayList<List<String>>()
 
@@ -1614,7 +1674,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         } else {
-                            fileTasks.add(ExportTask(entry.path, parentSegments, entry.name))
+                            fileTasks.add(ExportTask(entry.path, parentSegments, entry.name, entry.lastModifiedEpochMs))
                         }
                     }
 
@@ -1671,6 +1731,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                                         }
                                         out.flush()
                                     }
+                                }
+                                if (task.lastModifiedEpochMs > 0L) {
+                                    runCatching { destFile.setLastModified(task.lastModifiedEpochMs) }
                                 }
                                 exportedPaths.add(destFile.absolutePath)
                             } catch (writeErr: Throwable) {
@@ -2402,6 +2465,74 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }
         val cleanBase = rawName.ifBlank { "file_$index" }
         return if (ext != null) "$cleanBase.$ext" else cleanBase
+    }
+
+    /**
+     * Resolves original (lastModifiedEpochMs, createdEpochMs) for a content URI (MediaStore / SAF / File)
+     * so imported files retain their real dates instead of being stamped with the import time.
+     */
+    private fun resolveUriTimestamps(uri: Uri): Pair<Long, Long> {
+        val ctx = getApplication<Application>()
+        val resolver = ctx.contentResolver
+        var modMs = 0L
+        var crtMs = 0L
+
+        if (uri.scheme == "file") {
+            uri.path?.let { p ->
+                val f = File(p)
+                modMs = f.lastModified().coerceAtLeast(0L)
+                crtMs = runCatching {
+                    java.nio.file.Files.readAttributes(
+                        f.toPath(),
+                        java.nio.file.attribute.BasicFileAttributes::class.java
+                    ).creationTime().toMillis()
+                }.getOrDefault(0L).coerceAtLeast(0L)
+            }
+        } else {
+            // Try querying MediaStore / SAF columns directly
+            runCatching {
+                resolver.query(
+                    uri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                        MediaStore.MediaColumns.DATE_MODIFIED,
+                        MediaStore.Images.Media.DATE_TAKEN
+                    ),
+                    null,
+                    null,
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val docModIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                        if (docModIdx >= 0 && !c.isNull(docModIdx)) {
+                            val v = c.getLong(docModIdx)
+                            if (v > 0L) modMs = v
+                        }
+                        val msModIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                        if (modMs <= 0L && msModIdx >= 0 && !c.isNull(msModIdx)) {
+                            val sec = c.getLong(msModIdx)
+                            if (sec > 0L) modMs = sec * 1000L
+                        }
+                        val takenIdx = c.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
+                        if (takenIdx >= 0 && !c.isNull(takenIdx)) {
+                            val taken = c.getLong(takenIdx)
+                            if (taken > 0L) crtMs = taken
+                        }
+                    }
+                }
+            }
+            // Fallback to DocumentFile lastModified (handles providers that reject multi-column queries)
+            if (modMs <= 0L) {
+                modMs = runCatching { DocumentFile.fromSingleUri(ctx, uri)?.lastModified() ?: 0L }
+                    .getOrDefault(0L)
+                    .coerceAtLeast(0L)
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        val finalMod = if (modMs > 0L) modMs else if (crtMs > 0L) crtMs else now
+        val finalCrt = if (crtMs > 0L) crtMs else finalMod
+        return finalMod to finalCrt
     }
 
     private fun decodeBitmapSafely(bytes: ByteArray): Bitmap? {

@@ -251,7 +251,12 @@ class ExFatFileSystem private constructor(
     }
 
     @Synchronized
-    override fun writeFile(path: String, content: ByteArray) {
+    override fun writeFile(
+        path: String,
+        content: ByteArray,
+        lastModifiedEpochMs: Long,
+        createdEpochMs: Long
+    ) {
         val norm = normalizePath(path)
         require(norm != "/") { "ไม่สามารถเขียนทับ Root directory ได้" }
         val parentPath = parentPathOf(norm)
@@ -325,13 +330,16 @@ class ExFatFileSystem private constructor(
                 markExFatSlotsDeleted(dirBytes, existing.startSlot, existing.slotCount)
             }
 
+            val effModMs = if (lastModifiedEpochMs > 0L) lastModifiedEpochMs else System.currentTimeMillis()
+            val effCrtMs = if (createdEpochMs > 0L) createdEpochMs else effModMs
             val entrySet = buildExFatEntrySet(
                 name = fileName,
                 isDirectory = false,
                 firstCluster = allocatedClusters.firstOrNull() ?: 0L,
                 sizeBytes = content.size.toLong(),
                 noFatChain = isContiguous || allocatedClusters.isEmpty(),
-                modifiedMs = System.currentTimeMillis()
+                modifiedMs = effModMs,
+                createdMs = effCrtMs
             )
             dirBytes = insertExFatEntrySet(
                 writer = writer,
@@ -561,7 +569,8 @@ class ExFatFileSystem private constructor(
                 firstCluster = item.entry.firstCluster,
                 sizeBytes = item.entry.sizeBytes,
                 noFatChain = item.noFatChain,
-                modifiedMs = item.entry.lastModifiedEpochMs
+                modifiedMs = item.entry.lastModifiedEpochMs,
+                createdMs = item.entry.createdEpochMs
             )
             dirBytes = insertExFatEntrySet(
                 writer = writer,
@@ -712,6 +721,7 @@ class ExFatFileSystem private constructor(
             }
 
             val attr = bb.getShort(off + 4).toInt() and 0xFFFF
+            val createTimestamp = bb.getInt(off + 8)
             val modTimestamp = bb.getInt(off + 12)
             val secFlags = rawDir[streamOff + 1].toInt() and 0xFF
             val nameLen = rawDir[streamOff + 3].toInt() and 0xFF
@@ -736,6 +746,8 @@ class ExFatFileSystem private constructor(
                 val isDir = (attr and ATTR_DIRECTORY) != 0
                 val fullPath = if (dirPath == "/") "/$finalName" else "$dirPath/$finalName"
                 val noFat = (secFlags and FLAG_NO_FAT_CHAIN) != 0
+                val modMs = if (modTimestamp != 0) decodeExFatTimestamp(modTimestamp) else 0L
+                val crtMs = if (createTimestamp != 0) decodeExFatTimestamp(createTimestamp) else modMs
                 out.add(
                     ExFatSlotItem(
                         entry = VaultFileEntry(
@@ -743,8 +755,9 @@ class ExFatFileSystem private constructor(
                             path = fullPath,
                             isDirectory = isDir,
                             sizeBytes = if (isDir) dataLen else validDataLen,
-                            lastModifiedEpochMs = decodeExFatTimestamp(modTimestamp),
-                            firstCluster = firstClus
+                            lastModifiedEpochMs = modMs,
+                            firstCluster = firstClus,
+                            createdEpochMs = crtMs
                         ),
                         startSlot = slot,
                         slotCount = secondaryCount + 1,
@@ -763,7 +776,8 @@ class ExFatFileSystem private constructor(
         firstCluster: Long,
         sizeBytes: Long,
         noFatChain: Boolean,
-        modifiedMs: Long
+        modifiedMs: Long,
+        createdMs: Long = modifiedMs
     ): ByteArray {
         val chars = name.toCharArray()
         val nameSlots = (chars.size + 14) / 15
@@ -776,10 +790,11 @@ class ExFatFileSystem private constructor(
         setBytes[0] = ENTRY_FILE.toByte()
         setBytes[1] = secondaryCount.toByte()
         bb.putShort(4, (if (isDirectory) ATTR_DIRECTORY else ATTR_ARCHIVE).toShort())
-        val dosTs = encodeExFatTimestamp(modifiedMs)
-        bb.putInt(8, dosTs)
-        bb.putInt(12, dosTs)
-        bb.putInt(16, dosTs)
+        val crtTs = encodeExFatTimestamp(if (createdMs > 0L) createdMs else modifiedMs)
+        val modTs = encodeExFatTimestamp(modifiedMs)
+        bb.putInt(8, crtTs)
+        bb.putInt(12, modTs)
+        bb.putInt(16, modTs)
 
         // Slot 1: Stream Extension (0xC0)
         val sOff = 32

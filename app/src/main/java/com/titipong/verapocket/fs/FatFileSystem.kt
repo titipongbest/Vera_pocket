@@ -428,7 +428,12 @@ class FatFileSystem private constructor(
     }
 
     @Synchronized
-    override fun writeFile(path: String, content: ByteArray) {
+    override fun writeFile(
+        path: String,
+        content: ByteArray,
+        lastModifiedEpochMs: Long,
+        createdEpochMs: Long
+    ) {
         val normPath = normalizePath(path)
         require(normPath != "/") { "ไม่สามารถเขียนทับ Root directory ได้" }
         val parentPath = parentPathOf(normPath)
@@ -469,7 +474,8 @@ class FatFileSystem private constructor(
             }
 
             val firstCluster = allocated.firstOrNull() ?: 0L
-            val nowMs = System.currentTimeMillis()
+            val effModMs = if (lastModifiedEpochMs > 0L) lastModifiedEpochMs else System.currentTimeMillis()
+            val effCrtMs = if (createdEpochMs > 0L) createdEpochMs else effModMs
 
             var dirBytes = readDirectoryBytes(parentRef)
             if (existing != null) {
@@ -483,7 +489,8 @@ class FatFileSystem private constructor(
                 isDirectory = false,
                 firstCluster = firstCluster,
                 sizeBytes = content.size.toLong(),
-                modifiedEpochMs = nowMs
+                modifiedEpochMs = effModMs,
+                createdEpochMs = effCrtMs
             )
             writeDirectoryBytes(writer, parentRef, dirBytes)
         }
@@ -613,7 +620,8 @@ class FatFileSystem private constructor(
                 isDirectory = located.entry.isDirectory,
                 firstCluster = located.entry.firstCluster,
                 sizeBytes = located.entry.sizeBytes,
-                modifiedEpochMs = located.entry.lastModifiedEpochMs
+                modifiedEpochMs = located.entry.lastModifiedEpochMs,
+                createdEpochMs = located.entry.createdEpochMs
             )
             writeDirectoryBytes(writer, dstDirRef, dstDirBytes)
 
@@ -672,7 +680,7 @@ class FatFileSystem private constructor(
             }
 
             // Mark old slot deleted first (allows case-only renames & reuses freed space cleanly),
-            // then insert new directory entry preserving exact cluster chain, size & timestamp
+            // then insert new directory entry preserving exact cluster chain, size & timestamps
             var dirBytes = readDirectoryBytes(parentRef)
             markDirectorySlotsDeleted(dirBytes, located.startSlot, located.slotCount)
             dirBytes = insertEntryIntoDirectoryBytes(
@@ -683,7 +691,8 @@ class FatFileSystem private constructor(
                 isDirectory = located.entry.isDirectory,
                 firstCluster = located.entry.firstCluster,
                 sizeBytes = located.entry.sizeBytes,
-                modifiedEpochMs = located.entry.lastModifiedEpochMs
+                modifiedEpochMs = located.entry.lastModifiedEpochMs,
+                createdEpochMs = located.entry.createdEpochMs
             )
             writeDirectoryBytes(writer, parentRef, dirBytes)
         }
@@ -983,8 +992,12 @@ class FatFileSystem private constructor(
             val loClus = bb.getShort(off + 26).toLong() and 0xFFFFL
             val firstClus = (hiClus shl 16) or loClus
             val fileSize = bb.getInt(off + 28).toLong() and 0xFFFFFFFFL
+            val crtTime = bb.getShort(off + 14).toInt() and 0xFFFF
+            val crtDate = bb.getShort(off + 16).toInt() and 0xFFFF
             val wrtTime = bb.getShort(off + 22).toInt() and 0xFFFF
             val wrtDate = bb.getShort(off + 24).toInt() and 0xFFFF
+            val modMs = if (wrtDate != 0) decodeDosDateTime(wrtDate, wrtTime) else 0L
+            val crtMs = if (crtDate != 0) decodeDosDateTime(crtDate, crtTime) else modMs
             val isDir = (attr and ATTR_DIRECTORY) != 0
             val fullPath = if (dirPath == "/") "/$finalName" else "$dirPath/$finalName"
 
@@ -995,8 +1008,9 @@ class FatFileSystem private constructor(
                         path = fullPath,
                         isDirectory = isDir,
                         sizeBytes = if (isDir) 0L else fileSize,
-                        lastModifiedEpochMs = decodeDosDateTime(wrtDate, wrtTime),
-                        firstCluster = firstClus
+                        lastModifiedEpochMs = modMs,
+                        firstCluster = firstClus,
+                        createdEpochMs = crtMs
                     ),
                     startSlot = firstSlotOfEntry,
                     slotCount = slotCount
@@ -1014,7 +1028,8 @@ class FatFileSystem private constructor(
         isDirectory: Boolean,
         firstCluster: Long,
         sizeBytes: Long,
-        modifiedEpochMs: Long
+        modifiedEpochMs: Long,
+        createdEpochMs: Long = modifiedEpochMs
     ): ByteArray {
         val existingShortNames = collectExistingShortNames(currentDirBytes)
         val shortName11 = generateShortName11(name, existingShortNames)
@@ -1055,7 +1070,8 @@ class FatFileSystem private constructor(
             attr = attr,
             firstCluster = firstCluster,
             sizeBytes = if (isDirectory) 0L else sizeBytes,
-            modifiedMs = modifiedEpochMs
+            modifiedMs = modifiedEpochMs,
+            createdMs = createdEpochMs
         )
         return dirBytes
     }
@@ -1091,22 +1107,24 @@ class FatFileSystem private constructor(
         attr: Int,
         firstCluster: Long,
         sizeBytes: Long,
-        modifiedMs: Long
+        modifiedMs: Long,
+        createdMs: Long = modifiedMs
     ) {
         buf.fill(0, slotOffset, slotOffset + 32)
         System.arraycopy(shortName11, 0, buf, slotOffset, 11)
         buf[slotOffset + 11] = attr.toByte()
 
-        val (dosDate, dosTime) = encodeDosDateTime(modifiedMs)
+        val (crtDate, crtTime) = encodeDosDateTime(if (createdMs > 0L) createdMs else modifiedMs)
+        val (modDate, modTime) = encodeDosDateTime(modifiedMs)
         val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
-        bb.putShort(slotOffset + 14, dosTime.toShort())
-        bb.putShort(slotOffset + 16, dosDate.toShort())
-        bb.putShort(slotOffset + 18, dosDate.toShort())
+        bb.putShort(slotOffset + 14, crtTime.toShort())
+        bb.putShort(slotOffset + 16, crtDate.toShort())
+        bb.putShort(slotOffset + 18, modDate.toShort())
         if (fatType == FatType.FAT32) {
             bb.putShort(slotOffset + 20, ((firstCluster ushr 16) and 0xFFFFL).toInt().toShort())
         }
-        bb.putShort(slotOffset + 22, dosTime.toShort())
-        bb.putShort(slotOffset + 24, dosDate.toShort())
+        bb.putShort(slotOffset + 22, modTime.toShort())
+        bb.putShort(slotOffset + 24, modDate.toShort())
         bb.putShort(slotOffset + 26, (firstCluster and 0xFFFFL).toInt().toShort())
         bb.putInt(slotOffset + 28, sizeBytes.toInt())
     }

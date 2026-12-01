@@ -545,6 +545,71 @@ class VeraPocketAntiCorruptionTest {
         }
     }
 
+    @Test
+    fun testPreservesOriginalCreatedAndModifiedTimestampsAcrossOperations() {
+        val journalDir = Files.createTempDirectory("vp_ts_test").toFile()
+        val containerSize = 4L * 1024L * 1024L
+        val rawBytes = ByteArray(containerSize.toInt())
+        val fastIter = 1000
+        GuardedVeraCryptVolume.createContainer(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://timestamps.hc"),
+            totalContainerBytes = containerSize,
+            password = "ts-pass".toCharArray(),
+            overrideIterations = fastIter
+        )
+        val cal = java.util.Calendar.getInstance()
+        cal.set(2022, java.util.Calendar.MAY, 14, 9, 22, 10)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        val originalCreatedMs = cal.timeInMillis
+
+        cal.set(2024, java.util.Calendar.NOVEMBER, 28, 18, 44, 36)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        val originalModifiedMs = cal.timeInMillis
+
+        val payload = "photo-with-historical-dates".toByteArray(Charsets.UTF_8)
+
+        GuardedVeraCryptVolume.open(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://timestamps.hc"),
+            password = "ts-pass".toCharArray(),
+            journalDir = journalDir,
+            readOnlyShield = false,
+            overrideIterations = fastIter
+        ).use { vol ->
+            val fs = VaultFileSystem.mount(vol)
+            fs.createDirectory("/archive")
+            fs.writeFile(
+                path = "/vacation_2022.jpg",
+                content = payload,
+                lastModifiedEpochMs = originalModifiedMs,
+                createdEpochMs = originalCreatedMs
+            )
+
+            // Verify preserved immediately after write
+            val written = fs.listDirectory("/").first { it.name == "vacation_2022.jpg" }
+            assertTrue(
+                "Created timestamp should match within DOS 2s precision (expected=$originalCreatedMs actual=${written.createdEpochMs})",
+                kotlin.math.abs(written.createdEpochMs - originalCreatedMs) <= 2000L
+            )
+            assertTrue(
+                "Modified timestamp should match within DOS 2s precision (expected=$originalModifiedMs actual=${written.lastModifiedEpochMs})",
+                kotlin.math.abs(written.lastModifiedEpochMs - originalModifiedMs) <= 2000L
+            )
+
+            // Verify preserved after rename
+            fs.rename("/vacation_2022.jpg", "ทริปทะเล_2022.jpg")
+            val renamed = fs.listDirectory("/").first { it.name == "ทริปทะเล_2022.jpg" }
+            assertTrue(kotlin.math.abs(renamed.createdEpochMs - originalCreatedMs) <= 2000L)
+            assertTrue(kotlin.math.abs(renamed.lastModifiedEpochMs - originalModifiedMs) <= 2000L)
+
+            // Verify preserved after move to another folder
+            fs.move("/ทริปทะเล_2022.jpg", "/archive")
+            val moved = fs.listDirectory("/archive").first { it.name == "ทริปทะเล_2022.jpg" }
+            assertTrue(kotlin.math.abs(moved.createdEpochMs - originalCreatedMs) <= 2000L)
+            assertTrue(kotlin.math.abs(moved.lastModifiedEpochMs - originalModifiedMs) <= 2000L)
+            assertArrayEquals(payload, fs.readFile("/archive/ทริปทะเล_2022.jpg"))
+        }
+    }
+
     private fun hexToBytes(hex: String): ByteArray {
         val clean = hex.trim()
         return ByteArray(clean.length / 2) { idx ->

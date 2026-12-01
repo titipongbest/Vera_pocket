@@ -130,6 +130,7 @@ private data class DeviceMediaItem(
     val sizeBytes: Long,
     val mimeType: String?,
     val dateModifiedSec: Long,
+    val dateTakenMs: Long = 0L,
     val bucketName: String,
     val durationMs: Long,
     val isVideo: Boolean
@@ -240,6 +241,7 @@ private suspend fun queryDeviceMedia(context: Context): List<DeviceMediaItem> = 
         MediaStore.Images.Media.SIZE,
         MediaStore.Images.Media.MIME_TYPE,
         MediaStore.Images.Media.DATE_MODIFIED,
+        MediaStore.Images.Media.DATE_TAKEN,
         MediaStore.Images.Media.BUCKET_DISPLAY_NAME
     )
     runCatching {
@@ -255,6 +257,7 @@ private suspend fun queryDeviceMedia(context: Context): List<DeviceMediaItem> = 
             val sizeCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
             val mimeCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
             val dateCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_MODIFIED)
+            val takenCol = c.getColumnIndex(MediaStore.Images.Media.DATE_TAKEN)
             val bucketCol = c.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
             while (c.moveToNext()) {
                 val id = c.getLong(idCol)
@@ -263,6 +266,7 @@ private suspend fun queryDeviceMedia(context: Context): List<DeviceMediaItem> = 
                 if (size <= 0L) continue
                 val mime = c.getString(mimeCol)
                 val date = c.getLong(dateCol)
+                val takenMs = if (takenCol >= 0 && !c.isNull(takenCol)) c.getLong(takenCol) else 0L
                 val bucket = c.getString(bucketCol)?.takeIf { it.isNotBlank() } ?: "รูปภาพ"
                 val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
                 result.add(
@@ -274,6 +278,7 @@ private suspend fun queryDeviceMedia(context: Context): List<DeviceMediaItem> = 
                         sizeBytes = size,
                         mimeType = mime,
                         dateModifiedSec = date,
+                        dateTakenMs = takenMs,
                         bucketName = bucket,
                         durationMs = 0L,
                         isVideo = false
@@ -290,6 +295,7 @@ private suspend fun queryDeviceMedia(context: Context): List<DeviceMediaItem> = 
         MediaStore.Video.Media.SIZE,
         MediaStore.Video.Media.MIME_TYPE,
         MediaStore.Video.Media.DATE_MODIFIED,
+        MediaStore.Video.Media.DATE_TAKEN,
         MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
         MediaStore.Video.Media.DURATION
     )
@@ -306,6 +312,7 @@ private suspend fun queryDeviceMedia(context: Context): List<DeviceMediaItem> = 
             val sizeCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
             val mimeCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
             val dateCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_MODIFIED)
+            val takenCol = c.getColumnIndex(MediaStore.Video.Media.DATE_TAKEN)
             val bucketCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
             val durCol = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
             while (c.moveToNext()) {
@@ -315,6 +322,7 @@ private suspend fun queryDeviceMedia(context: Context): List<DeviceMediaItem> = 
                 if (size <= 0L) continue
                 val mime = c.getString(mimeCol)
                 val date = c.getLong(dateCol)
+                val takenMs = if (takenCol >= 0 && !c.isNull(takenCol)) c.getLong(takenCol) else 0L
                 val bucket = c.getString(bucketCol)?.takeIf { it.isNotBlank() } ?: "วิดีโอ"
                 val duration = c.getLong(durCol).coerceAtLeast(0L)
                 val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
@@ -327,6 +335,7 @@ private suspend fun queryDeviceMedia(context: Context): List<DeviceMediaItem> = 
                         sizeBytes = size,
                         mimeType = mime,
                         dateModifiedSec = date,
+                        dateTakenMs = takenMs,
                         bucketName = bucket,
                         durationMs = duration,
                         isVideo = true
@@ -621,10 +630,14 @@ fun InAppMediaPickerOverlay(
                                 onClick = {
                                     val chosen = selectedKeys.mapNotNull { key ->
                                         itemsByKey[key]?.let { item ->
+                                            val modMs = (item.dateModifiedSec * 1000L).takeIf { it > 0L }
+                                            val crtMs = item.dateTakenMs.takeIf { it > 0L } ?: modMs
                                             LocalImportCandidate(
                                                 displayName = item.displayName,
                                                 mimeType = item.mimeType,
-                                                contentUri = item.contentUri
+                                                contentUri = item.contentUri,
+                                                lastModifiedEpochMs = modMs,
+                                                createdEpochMs = crtMs
                                             )
                                         }
                                     }
@@ -1231,11 +1244,20 @@ fun InAppFileBrowserOverlay(
                                 enabled = selectedFiles.isNotEmpty(),
                                 onClick = {
                                     val chosen = selectedFiles.values.map { file ->
+                                        val modMs = file.lastModified().takeIf { it > 0L }
+                                        val crtMs = runCatching {
+                                            java.nio.file.Files.readAttributes(
+                                                file.toPath(),
+                                                java.nio.file.attribute.BasicFileAttributes::class.java
+                                            ).creationTime().toMillis()
+                                        }.getOrNull()?.takeIf { it > 0L } ?: modMs
                                         LocalImportCandidate(
                                             displayName = file.name,
                                             mimeType = VaultExternalFileProvider.guessMimeType(file.name),
                                             contentUri = null,
-                                            filePath = file.absolutePath
+                                            filePath = file.absolutePath,
+                                            lastModifiedEpochMs = modMs,
+                                            createdEpochMs = crtMs
                                         )
                                     }
                                     if (chosen.isNotEmpty()) {
