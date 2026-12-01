@@ -11,8 +11,8 @@ android {
         applicationId = "com.titipong.verapocket"
         minSdk = 26
         targetSdk = 34
-        versionCode = 27
-        versionName = "2.4.4"
+        versionCode = 28
+        versionName = "2.4.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

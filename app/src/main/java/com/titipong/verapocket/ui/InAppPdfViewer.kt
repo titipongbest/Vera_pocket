@@ -470,8 +470,8 @@ fun InAppPdfViewerOverlay(
                             state = listState,
                             userScrollEnabled = !isZoomed,
                             contentPadding = PaddingValues(
-                                start = 10.dp,
-                                end = 10.dp,
+                                start = 0.dp,
+                                end = 0.dp,
                                 top = 68.dp,
                                 bottom = if (totalPages > 1) 112.dp else 24.dp
                             ),
@@ -651,28 +651,15 @@ private fun PdfSliceCard(
     val exactAspect = remember(slice.widthPx, slice.heightPx) {
         (slice.widthPx.toFloat() / slice.heightPx.coerceAtLeast(1).toFloat()).coerceAtLeast(0.05f)
     }
-    val shape = remember(slice.isFirstSliceOfPage, slice.isLastSliceOfPage) {
-        RoundedCornerShape(
-            topStart = if (slice.isFirstSliceOfPage) 6.dp else 0.dp,
-            topEnd = if (slice.isFirstSliceOfPage) 6.dp else 0.dp,
-            bottomStart = if (slice.isLastSliceOfPage) 6.dp else 0.dp,
-            bottomEnd = if (slice.isLastSliceOfPage) 6.dp else 0.dp
-        )
-    }
+    val hasNextPage = slice.isLastSliceOfPage && slice.pageIndex < session.pageCount - 1
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = if (slice.isLastSliceOfPage) 10.dp else 0.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Surface(
-            shape = shape,
             color = Color.White,
-            shadowElevation = if (slice.isFirstSliceOfPage && slice.isLastSliceOfPage) 3.dp else 0.dp,
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(exactAspect)
-                .clip(shape)
         ) {
             val bmp = sliceBmp
             if (bmp != null) {
@@ -710,6 +697,14 @@ private fun PdfSliceCard(
                     )
                 }
             }
+        }
+        if (hasNextPage) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Color(0xFF2B3137))
+            )
         }
     }
 }

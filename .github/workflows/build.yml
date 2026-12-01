@@ -78,6 +78,6 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android *(signed with official VeraPocket Release Key — updates seamlessly over v2.4.2+)*.
-            - **Tall / Ultra-Wide PDF Page Fix (`v2.4.4`)**: Upgraded the zero-temp-file In-App PDF Viewer to **uniform-scale seamless vertical tile rendering** (`PdfRenderer` affine Matrix), eliminating squishing/distortion on very tall PDF pages (long receipts, web-to-PDF, vertical comics) while keeping text razor-sharp and RAM usage lean
-            - **Home Screen Polish & Reliable Lock Notification (`v2.4.2–v2.4.3`)**: Clean **`เปิด VeraCrypt`** home button and high-visibility zero-sound lock notification bar on Android 13–15 / Samsung One UI / HyperOS
-            - **Original File Dates + Rename/Details + Media3 Video + Zero-Temp-File PDF Viewer**: Preserves Created & Modified dates on import/export, atomic rename, rich details, HDR/HEVC/MKV/WebM playback, built-in multi-select import & custom export pickers, and `By NorthXbar` credit
+            - **Seamless Hairline PDF Page Spacing (`v2.4.5`)**: Reduced spacing between PDF pages to a single crisp `1.dp` hairline divider with straight edge-to-edge pages for smooth continuous reading
+            - **Tall / Ultra-Wide PDF Page Fix (`v2.4.4`)**: Uniform-scale seamless vertical tile rendering (`PdfRenderer` affine Matrix) eliminates squishing/distortion on very tall PDF pages while staying razor-sharp and RAM-friendly
+            - **Lock Notification Bar, Original File Dates, Atomic Rename/Details & Media3 Video**: High-visibility zero-sound lock notification bar, preserved Created/Modified dates on import/export, atomic rename, rich details, HDR/HEVC/MKV/WebM playback, built-in multi-select import & custom export pickers, and `By NorthXbar` credit
