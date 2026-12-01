@@ -78,6 +78,6 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Media3 ExoPlayer + SurfaceView Video Engine (`v2.3.0`)**: Upgraded the in-app video player from legacy `MediaPlayer` + `TextureView` to **AndroidX Media3 ExoPlayer** + `SurfaceView` streaming directly from encrypted XTS sectors in RAM (fixes black-screen/audio-only HDR/HEVC/AV1 clips, fixes missing duration & unseekable MKV/WebM/fMP4/MOV/TS videos, with automatic decoder fallback and all pro gestures intact!)
-            - **Zero-Temp-File In-App PDF Viewer (`v2.3.0`)**: Open encrypted `.pdf` documents directly inside VeraPocket via seekable RAM proxy FD + `PdfRenderer` with pinch/double-tap zoom, smooth vertical scrolling, RAM page prefetching, and bottom page scrubber
+            - **In-Place Atomic Rename & Rich File/Folder Details (`v2.4.0`)**: Tap the **`⋮`** menu on any file or folder to **rename** (O(1) WAL-protected atomic rename on both FAT & exFAT, supporting Thai/Unicode & extension change warning) or **view full file/folder details** (path, MIME, exact byte size, folder total count & size, image resolution & EXIF camera/date, video resolution/duration/bitrate, cluster info, and on-demand streaming SHA-256 hash)
+            - **Media3 ExoPlayer + SurfaceView Video Engine & Zero-Temp-File In-App PDF Viewer**: Full HDR/HEVC/MKV/WebM/fMP4 support with pro gestures and RAM-only PDF reader with pinch zoom
             - **Silky-Smooth HorizontalPager Photo Swiping** + Custom Container Size (`1 MB`–`32 GB`) + Built-in Multi-Select Import & Custom Export Folder Pickers + Always Confirm Before Deleting + `By NorthXbar` Credit

@@ -96,6 +96,21 @@ data class ImportedSourceItem(
     val filePath: String? = null
 )
 
+data class VaultEntryDetails(
+    val entry: VaultFileEntry,
+    val fsKindLabel: String,
+    val mimeType: String,
+    val typeLabel: String,
+    val folderFileCount: Int? = null,
+    val folderDirCount: Int? = null,
+    val folderTotalBytes: Long? = null,
+    val mediaResolution: String? = null,
+    val videoDurationMs: Long? = null,
+    val videoBitrateBps: Long? = null,
+    val exifDateTaken: String? = null,
+    val exifCameraModel: String? = null
+)
+
 data class VaultUiState(
     val recentContainers: List<RecentContainerItem> = emptyList(),
     val flagSecureEnabled: Boolean = true,
@@ -994,6 +1009,205 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { err ->
                 _uiState.update { it.copy(isBusy = false, errorMessage = err.message) }
             }
+        }
+    }
+
+    fun renameEntry(entry: VaultFileEntry, newName: String) {
+        val session = VaultSessionManager.activeSession.value ?: return
+        val base = _uiState.value.currentPath
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty() || trimmed == entry.name) return
+
+        viewModelScope.launch {
+            setBusy(true, "กำลังเปลี่ยนชื่อ '${entry.name}' เป็น '$trimmed'...")
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    session.fileSystem.rename(entry.path, trimmed)
+                }
+            }.onSuccess {
+                refreshUnlockedDirectory(base)
+                _uiState.update {
+                    it.copy(isBusy = false, statusBanner = "เปลี่ยนชื่อเป็น '$trimmed' สำเร็จ")
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false, errorMessage = "เปลี่ยนชื่อไม่สำเร็จ: ${err.message}") }
+            }
+        }
+    }
+
+    suspend fun inspectEntryDetails(entry: VaultFileEntry): VaultEntryDetails? {
+        val session = VaultSessionManager.activeSession.value ?: return null
+        return withContext(Dispatchers.IO) {
+            val fsLabel = session.fileSystem.fsKind.label
+            val mime = if (entry.isDirectory) {
+                "inode/directory"
+            } else {
+                VaultExternalFileProvider.guessMimeType(entry.name)
+            }
+            val typeLabel = when {
+                entry.isDirectory -> "โฟลเดอร์"
+                MediaFileClassifier.isImage(entry.name) -> "รูปภาพ"
+                MediaFileClassifier.isVideo(entry.name) -> "วิดีโอ"
+                MediaFileClassifier.isPdf(entry.name) -> "เอกสาร PDF"
+                else -> {
+                    val ext = MediaFileClassifier.extensionOf(entry.name).uppercase()
+                    if (ext.isNotEmpty()) "ไฟล์ .$ext" else "ไฟล์ทั่วไป"
+                }
+            }
+
+            if (entry.isDirectory) {
+                var files = 0
+                var dirs = 0
+                var totalBytes = 0L
+                val visited = HashSet<String>()
+                fun walk(dirPath: String) {
+                    if (!visited.add(dirPath)) return
+                    val children = runCatching { session.fileSystem.listDirectory(dirPath) }.getOrDefault(emptyList())
+                    for (child in children) {
+                        if (child.isDirectory) {
+                            dirs++
+                            walk(child.path)
+                        } else {
+                            files++
+                            totalBytes += child.sizeBytes
+                        }
+                    }
+                }
+                walk(entry.path)
+                return@withContext VaultEntryDetails(
+                    entry = entry,
+                    fsKindLabel = fsLabel,
+                    mimeType = mime,
+                    typeLabel = typeLabel,
+                    folderFileCount = files,
+                    folderDirCount = dirs,
+                    folderTotalBytes = totalBytes
+                )
+            }
+
+            var resolution: String? = null
+            var videoDurMs: Long? = null
+            var videoBitrate: Long? = null
+            var exifDate: String? = null
+            var exifModel: String? = null
+
+            if (MediaFileClassifier.isImage(entry.name) && entry.sizeBytes in 1L..(40L * 1024L * 1024L)) {
+                val bytes = runCatching { session.fileSystem.readFile(entry.path) }.getOrNull()
+                if (bytes != null) {
+                    try {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        var w = bounds.outWidth
+                        var h = bounds.outHeight
+                        runCatching {
+                            val exif = android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                            val orient = exif.getAttributeInt(
+                                android.media.ExifInterface.TAG_ORIENTATION,
+                                android.media.ExifInterface.ORIENTATION_NORMAL
+                            )
+                            if (orient == android.media.ExifInterface.ORIENTATION_ROTATE_90 ||
+                                orient == android.media.ExifInterface.ORIENTATION_ROTATE_270
+                            ) {
+                                val tmp = w
+                                w = h
+                                h = tmp
+                            }
+                            exifDate = exif.getAttribute(android.media.ExifInterface.TAG_DATETIME_ORIGINAL)
+                                ?: exif.getAttribute(android.media.ExifInterface.TAG_DATETIME)
+                            val make = exif.getAttribute(android.media.ExifInterface.TAG_MAKE)?.trim().orEmpty()
+                            val model = exif.getAttribute(android.media.ExifInterface.TAG_MODEL)?.trim().orEmpty()
+                            exifModel = when {
+                                model.isNotEmpty() && make.isNotEmpty() && !model.startsWith(make, ignoreCase = true) ->
+                                    "$make $model"
+                                model.isNotEmpty() -> model
+                                make.isNotEmpty() -> make
+                                else -> null
+                            }
+                        }
+                        if (w > 0 && h > 0) {
+                            resolution = "$w × $h px"
+                        }
+                    } finally {
+                        SecureBytes.wipe(bytes)
+                    }
+                }
+            } else if (MediaFileClassifier.isVideo(entry.name) && entry.sizeBytes > 0L) {
+                runCatching {
+                    session.fileSystem.openFileReader(entry.path).use { reader ->
+                        val retriever = android.media.MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(object : android.media.MediaDataSource() {
+                                override fun getSize(): Long = reader.sizeBytes
+                                override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int =
+                                    reader.readAt(position, buffer, offset, size)
+                                override fun close() = Unit
+                            })
+                            var w = retriever.extractMetadata(
+                                android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+                            )?.toIntOrNull() ?: 0
+                            var h = retriever.extractMetadata(
+                                android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+                            )?.toIntOrNull() ?: 0
+                            val rot = retriever.extractMetadata(
+                                android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
+                            )?.toIntOrNull() ?: 0
+                            if (rot == 90 || rot == 270) {
+                                val tmp = w
+                                w = h
+                                h = tmp
+                            }
+                            if (w > 0 && h > 0) {
+                                resolution = "$w × $h px"
+                            }
+                            videoDurMs = retriever.extractMetadata(
+                                android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+                            )?.toLongOrNull()?.takeIf { it > 0L }
+                            videoBitrate = retriever.extractMetadata(
+                                android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE
+                            )?.toLongOrNull()?.takeIf { it > 0L }
+                        } finally {
+                            runCatching { retriever.release() }
+                        }
+                    }
+                }
+            }
+
+            VaultEntryDetails(
+                entry = entry,
+                fsKindLabel = fsLabel,
+                mimeType = mime,
+                typeLabel = typeLabel,
+                mediaResolution = resolution,
+                videoDurationMs = videoDurMs,
+                videoBitrateBps = videoBitrate,
+                exifDateTaken = exifDate,
+                exifCameraModel = exifModel
+            )
+        }
+    }
+
+    suspend fun computeEntrySha256(entry: VaultFileEntry): String? {
+        if (entry.isDirectory) return null
+        val session = VaultSessionManager.activeSession.value ?: return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(64 * 1024)
+                try {
+                    session.fileSystem.openFileReader(entry.path).use { reader ->
+                        var pos = 0L
+                        while (pos < reader.sizeBytes) {
+                            val n = reader.readAt(pos, buf, 0, buf.size)
+                            if (n <= 0) break
+                            digest.update(buf, 0, n)
+                            pos += n.toLong()
+                        }
+                    }
+                    digest.digest().joinToString("") { "%02x".format(it) }
+                } finally {
+                    SecureBytes.wipe(buf)
+                }
+            }.getOrNull()
         }
     }
 

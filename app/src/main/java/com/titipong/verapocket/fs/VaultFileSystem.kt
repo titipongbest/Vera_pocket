@@ -54,6 +54,7 @@ interface VaultFileSystem {
     fun createDirectory(path: String)
     fun delete(path: String)
     fun move(sourcePath: String, targetDirPath: String)
+    fun rename(sourcePath: String, newName: String)
     fun inspectIntegrity(): FatHealthReport
     fun syncFatMirrors()
 

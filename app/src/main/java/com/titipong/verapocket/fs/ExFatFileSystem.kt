@@ -518,6 +518,65 @@ class ExFatFileSystem private constructor(
     }
 
     @Synchronized
+    override fun rename(sourcePath: String, newName: String) {
+        val srcNorm = normalizePath(sourcePath)
+        require(srcNorm != "/") { "ไม่สามารถเปลี่ยนชื่อ Root directory ได้" }
+        val cleanNew = newName.trim()
+        require(cleanNew.isNotEmpty() && cleanNew != "." && cleanNew != "..") {
+            "ชื่อใหม่ไม่ถูกต้อง"
+        }
+        require(cleanNew.length <= 255) { "ชื่อไฟล์ต้องไม่เกิน 255 ตัวอักษร" }
+        require(!cleanNew.any { it in "/\\:*?\"<>|" || it.code < 0x20 }) {
+            "ชื่อไฟล์มีอักขระต้องห้าม (/ \\ : * ? \" < > |)"
+        }
+
+        val parentPath = parentPathOf(srcNorm)
+        val oldName = fileNameOf(srcNorm)
+        if (oldName == cleanNew) return
+
+        volume.executeAtomicWrite("ExFatRename:$oldName->$cleanNew") { writer ->
+            val (parentClus, parentNoFat) = resolveDirectoryCluster(parentPath)
+            val item = findItemInDirectory(parentClus, parentNoFat, oldName)
+                ?: throw IOException("ไม่พบรายการ '$oldName'")
+
+            val isCaseOnlyChange = oldName.equals(cleanNew, ignoreCase = true)
+            if (!isCaseOnlyChange && findItemInDirectory(parentClus, parentNoFat, cleanNew) != null) {
+                throw IOException("มีไฟล์หรือโฟลเดอร์ชื่อ '$cleanNew' อยู่ในโฟลเดอร์นี้แล้ว")
+            }
+
+            val bitmapMeta = cachedBitmapMeta
+                ?: throw IOException("ไม่พบตาราง Allocation Bitmap ของ exFAT")
+            val bitmapBytes = readStreamBytes(
+                bitmapMeta.firstCluster,
+                noFatChain = true,
+                maxBytes = bitmapMeta.byteLength.toInt()
+            )
+
+            var dirBytes = readStreamBytes(parentClus, parentNoFat, maxBytes = null)
+            markExFatSlotsDeleted(dirBytes, item.startSlot, item.slotCount)
+
+            val newEntrySet = buildExFatEntrySet(
+                name = cleanNew,
+                isDirectory = item.entry.isDirectory,
+                firstCluster = item.entry.firstCluster,
+                sizeBytes = item.entry.sizeBytes,
+                noFatChain = item.noFatChain,
+                modifiedMs = item.entry.lastModifiedEpochMs
+            )
+            dirBytes = insertExFatEntrySet(
+                writer = writer,
+                bitmapMeta = bitmapMeta,
+                bitmapBytes = bitmapBytes,
+                dirCluster = parentClus,
+                dirNoFatChain = parentNoFat,
+                dirBytes = dirBytes,
+                entrySet = newEntrySet
+            )
+            writeDirectoryStream(writer, parentClus, parentNoFat, dirBytes)
+        }
+    }
+
+    @Synchronized
     override fun inspectIntegrity(): FatHealthReport {
         // Verify Primary Boot Region (sector 0) matches Backup Boot Region (logical sector 12)
         val boot0 = volume.readPlainSector(partitionStartSector512)

@@ -61,11 +61,13 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
@@ -88,6 +90,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -1198,6 +1202,8 @@ private fun VaultExplorerScreen(
     var showNewNoteDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingSingleDeleteEntry by remember { mutableStateOf<VaultFileEntry?>(null) }
+    var pendingRenameEntry by remember { mutableStateOf<VaultFileEntry?>(null) }
+    var pendingDetailsEntry by remember { mutableStateOf<VaultFileEntry?>(null) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var pendingExportEntries by remember { mutableStateOf<List<VaultFileEntry>>(emptyList()) }
     var showExportTargetDialog by remember { mutableStateOf(false) }
@@ -1810,6 +1816,8 @@ private fun VaultExplorerScreen(
                             onLongPress = { viewModel.startSelection(entry.path) },
                             onOpenExternal = { openExternally(entry) },
                             onExport = { startExportFlow(listOf(entry)) },
+                            onRename = { pendingRenameEntry = entry },
+                            onDetails = { pendingDetailsEntry = entry },
                             onDelete = { pendingSingleDeleteEntry = entry }
                         )
                     }
@@ -1933,6 +1941,33 @@ private fun VaultExplorerScreen(
                 )
             }
         }
+    }
+
+    val renameTarget = pendingRenameEntry
+    if (renameTarget != null) {
+        RenameEntryDialog(
+            entry = renameTarget,
+            onDismiss = { pendingRenameEntry = null },
+            onConfirm = { newName ->
+                pendingRenameEntry = null
+                viewModel.renameEntry(renameTarget, newName)
+            }
+        )
+    }
+
+    val detailsTarget = pendingDetailsEntry
+    if (detailsTarget != null) {
+        FileDetailsDialog(
+            entry = detailsTarget,
+            canModify = !isReadOnly,
+            loadDetails = { viewModel.inspectEntryDetails(detailsTarget) },
+            computeSha256 = { viewModel.computeEntrySha256(detailsTarget) },
+            onRename = {
+                pendingDetailsEntry = null
+                pendingRenameEntry = detailsTarget
+            },
+            onDismiss = { pendingDetailsEntry = null }
+        )
     }
 
     val singleDeleteTarget = pendingSingleDeleteEntry
@@ -2221,6 +2256,8 @@ private fun VaultEntryRow(
     onLongPress: () -> Unit,
     onOpenExternal: () -> Unit,
     onExport: () -> Unit,
+    onRename: () -> Unit,
+    onDetails: () -> Unit,
     onDelete: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -2466,21 +2503,11 @@ private fun VaultEntryRow(
                     onCheckedChange = { onOpen() }
                 )
             } else {
+                var menuExpanded by remember { mutableStateOf(false) }
                 if (!entry.isDirectory) {
                     IconButton(
-                        onClick = onOpenExternal,
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = "เปิดด้วยแอปอื่น",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
                         onClick = onExport,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Download,
@@ -2492,7 +2519,7 @@ private fun VaultEntryRow(
                 if (canModify) {
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier.size(38.dp)
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
@@ -2502,9 +2529,336 @@ private fun VaultEntryRow(
                         )
                     }
                 }
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "ตัวเลือกเพิ่มเติม",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (entry.isDirectory) "ดูข้อมูลโฟลเดอร์" else "ดูข้อมูลไฟล์") },
+                            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onDetails()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (canModify) "เปลี่ยนชื่อ" else "เปลี่ยนชื่อ (โหมด Read-Only)")
+                            },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            enabled = canModify,
+                            onClick = {
+                                menuExpanded = false
+                                onRename()
+                            }
+                        )
+                        if (!entry.isDirectory) {
+                            DropdownMenuItem(
+                                text = { Text("เปิดด้วยแอปอื่น") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenExternal()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("ส่งออก (Export)") },
+                            leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onExport()
+                            }
+                        )
+                        if (canModify) {
+                            DropdownMenuItem(
+                                text = { Text("ลบ", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDelete()
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun RenameEntryDialog(
+    entry: VaultFileEntry,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var nameInput by remember(entry.path) { mutableStateOf(entry.name) }
+    val trimmed = nameInput.trim()
+    val errorText = when {
+        trimmed.isEmpty() -> "กรุณากรอกชื่อใหม่"
+        trimmed == "." || trimmed == ".." -> "ชื่อไฟล์ไม่ถูกต้อง"
+        trimmed.length > 255 -> "ชื่อยาวเกิน 255 ตัวอักษร"
+        trimmed.any { it in "/\\:*?\"<>|" || it.code < 0x20 } -> "ห้ามใช้อักขระ / \\ : * ? \" < > |"
+        else -> null
+    }
+    val oldExt = if (!entry.isDirectory && entry.name.contains('.')) {
+        entry.name.substringAfterLast('.').lowercase(Locale.US)
+    } else {
+        ""
+    }
+    val newExt = if (!entry.isDirectory && trimmed.contains('.')) {
+        trimmed.substringAfterLast('.').lowercase(Locale.US)
+    } else {
+        ""
+    }
+    val extChangedWarning = !entry.isDirectory && oldExt.isNotEmpty() && newExt != oldExt && errorText == null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (entry.isDirectory) "เปลี่ยนชื่อโฟลเดอร์" else "เปลี่ยนชื่อไฟล์",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "ชื่อเดิม: ${entry.name}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("ชื่อใหม่") },
+                    singleLine = true,
+                    isError = errorText != null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (errorText != null) {
+                    Text(
+                        text = errorText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else if (extChangedWarning) {
+                    Text(
+                        text = "หมายเหตุ: นามสกุลเดิมคือ .$oldExt การเปลี่ยนนามสกุลอาจทำให้เปิดไฟล์ไม่ได้",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD97706)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = errorText == null && trimmed != entry.name,
+                onClick = { onConfirm(trimmed) }
+            ) {
+                Text("บันทึก")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("ยกเลิก") }
+        }
+    )
+}
+
+@Composable
+private fun FileDetailsDialog(
+    entry: VaultFileEntry,
+    canModify: Boolean,
+    loadDetails: suspend () -> VaultEntryDetails?,
+    computeSha256: suspend () -> String?,
+    onRename: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var details by remember(entry.path) { mutableStateOf<VaultEntryDetails?>(null) }
+    var isLoading by remember(entry.path) { mutableStateOf(true) }
+    var sha256Hex by remember(entry.path) { mutableStateOf<String?>(null) }
+    var isComputingSha by remember(entry.path) { mutableStateOf(false) }
+
+    LaunchedEffect(entry.path) {
+        isLoading = true
+        details = loadDetails()
+        isLoading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (entry.isDirectory) "ข้อมูลโฟลเดอร์" else "ข้อมูลไฟล์",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DetailInfoRow("ชื่อ", entry.name)
+                DetailInfoRow("ตำแหน่งในตู้", entry.path)
+                DetailInfoRow(
+                    "ประเภท",
+                    details?.let {
+                        if (entry.isDirectory) it.typeLabel else "${it.typeLabel} (${it.mimeType})"
+                    } ?: if (entry.isDirectory) "โฟลเดอร์" else "กำลังตรวจสอบ..."
+                )
+                if (entry.isDirectory) {
+                    val d = details
+                    if (isLoading) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("กำลังคำนวณจำนวนไฟล์และขนาดรวม...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else if (d != null) {
+                        DetailInfoRow(
+                            "เนื้อหาด้านใน",
+                            "${d.folderFileCount ?: 0} ไฟล์, ${d.folderDirCount ?: 0} โฟลเดอร์ย่อย"
+                        )
+                        DetailInfoRow(
+                            "ขนาดรวม",
+                            "${formatBytes(d.folderTotalBytes ?: 0L)} (${String.format(Locale.US, "%,d", d.folderTotalBytes ?: 0L)} ไบต์)"
+                        )
+                    }
+                } else {
+                    DetailInfoRow(
+                        "ขนาดไฟล์",
+                        "${formatBytes(entry.sizeBytes)} (${String.format(Locale.US, "%,d", entry.sizeBytes)} ไบต์)"
+                    )
+                }
+                DetailInfoRow("แก้ไขล่าสุด", formatTimestampFull(entry.lastModifiedEpochMs))
+                details?.let { d ->
+                    DetailInfoRow("ระบบไฟล์ / Cluster", "${d.fsKindLabel} • Cluster #${entry.firstCluster}")
+                    d.mediaResolution?.let { res ->
+                        DetailInfoRow("ความละเอียด", res)
+                    }
+                    d.videoDurationMs?.let { dur ->
+                        DetailInfoRow("ความยาววิดีโอ", formatDurationShort(dur))
+                    }
+                    d.videoBitrateBps?.let { bps ->
+                        val mbps = bps / 1_000_000.0
+                        val label = if (mbps >= 1.0) {
+                            String.format(Locale.US, "%.2f Mbps", mbps)
+                        } else {
+                            String.format(Locale.US, "%.0f kbps", bps / 1000.0)
+                        }
+                        DetailInfoRow("บิตเรต", label)
+                    }
+                    d.exifDateTaken?.let { taken ->
+                        DetailInfoRow("วันที่ถ่าย (EXIF)", taken)
+                    }
+                    d.exifCameraModel?.let { cam ->
+                        DetailInfoRow("อุปกรณ์ถ่ายภาพ", cam)
+                    }
+                }
+
+                if (!entry.isDirectory) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    if (sha256Hex != null) {
+                        Text(
+                            text = "SHA-256",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = sha256Hex!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    } else {
+                        OutlinedButton(
+                            enabled = !isComputingSha,
+                            onClick = {
+                                isComputingSha = true
+                                scope.launch {
+                                    sha256Hex = computeSha256()
+                                    isComputingSha = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isComputingSha) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("กำลังคำนวณ SHA-256...")
+                            } else {
+                                Text("ตรวจสอบค่าแฮช SHA-256")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("ปิด") }
+        },
+        dismissButton = {
+            if (canModify) {
+                TextButton(onClick = onRename) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("เปลี่ยนชื่อ")
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun DetailInfoRow(label: String, value: String) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+private fun formatTimestampFull(epochMs: Long): String {
+    if (epochMs <= 0L) return "-"
+    val sdf = SimpleDateFormat("dd MMM yyyy HH:mm:ss", Locale.getDefault())
+    return sdf.format(Date(epochMs))
 }
 
 @Composable

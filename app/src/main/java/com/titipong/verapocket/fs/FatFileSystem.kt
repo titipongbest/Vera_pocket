@@ -645,6 +645,51 @@ class FatFileSystem private constructor(
     }
 
     @Synchronized
+    override fun rename(sourcePath: String, newName: String) {
+        val srcNorm = normalizePath(sourcePath)
+        require(srcNorm != "/") { "ไม่สามารถเปลี่ยนชื่อ Root directory ได้" }
+        val cleanNew = newName.trim()
+        require(cleanNew.isNotEmpty() && cleanNew != "." && cleanNew != "..") {
+            "ชื่อใหม่ไม่ถูกต้อง"
+        }
+        require(cleanNew.length <= 255) { "ชื่อไฟล์ต้องไม่เกิน 255 ตัวอักษร" }
+        require(!cleanNew.any { it in "/\\:*?\"<>|" || it.code < 0x20 }) {
+            "ชื่อไฟล์มีอักขระต้องห้าม (/ \\ : * ? \" < > |)"
+        }
+
+        val parentPath = parentPathOf(srcNorm)
+        val oldName = fileNameOf(srcNorm)
+        if (oldName == cleanNew) return
+
+        volume.executeAtomicWrite("Rename:$oldName->$cleanNew") { writer ->
+            val parentRef = resolveDirectoryRef(parentPath)
+            val located = findParsedSlotInDirectory(parentRef, oldName)
+                ?: throw IOException("ไม่พบรายการ '$oldName'")
+
+            val isCaseOnlyChange = oldName.equals(cleanNew, ignoreCase = true)
+            if (!isCaseOnlyChange && findParsedSlotInDirectory(parentRef, cleanNew) != null) {
+                throw IOException("มีไฟล์หรือโฟลเดอร์ชื่อ '$cleanNew' อยู่ในโฟลเดอร์นี้แล้ว")
+            }
+
+            // Mark old slot deleted first (allows case-only renames & reuses freed space cleanly),
+            // then insert new directory entry preserving exact cluster chain, size & timestamp
+            var dirBytes = readDirectoryBytes(parentRef)
+            markDirectorySlotsDeleted(dirBytes, located.startSlot, located.slotCount)
+            dirBytes = insertEntryIntoDirectoryBytes(
+                writer = writer,
+                dirRef = parentRef,
+                currentDirBytes = dirBytes,
+                name = cleanNew,
+                isDirectory = located.entry.isDirectory,
+                firstCluster = located.entry.firstCluster,
+                sizeBytes = located.entry.sizeBytes,
+                modifiedEpochMs = located.entry.lastModifiedEpochMs
+            )
+            writeDirectoryBytes(writer, parentRef, dirBytes)
+        }
+    }
+
+    @Synchronized
     override fun inspectIntegrity(): FatHealthReport {
         val fat1Bytes = readFatTableBytes(0)
         val fatMirrorsMatch = if (numFats >= 2) {

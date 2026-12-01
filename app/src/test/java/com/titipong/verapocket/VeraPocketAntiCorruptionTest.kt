@@ -502,6 +502,49 @@ class VeraPocketAntiCorruptionTest {
         }
     }
 
+    @Test
+    fun testAtomicRenameFileAndFolderPreservesContentAndIntegrity() {
+        val journalDir = Files.createTempDirectory("vp_rename_test").toFile()
+        val containerSize = 4L * 1024L * 1024L
+        val rawBytes = ByteArray(containerSize.toInt())
+        val fastIter = 1000
+        GuardedVeraCryptVolume.createContainer(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://rename.hc"),
+            totalContainerBytes = containerSize,
+            password = "rename-pass".toCharArray(),
+            overrideIterations = fastIter
+        )
+        val payload = "ข้อมูลทดสอบการเปลี่ยนชื่อไฟล์แบบ Atomic 100%".toByteArray(Charsets.UTF_8)
+        GuardedVeraCryptVolume.open(
+            blockSource = InMemoryBlockSource(rawBytes, "mem://rename.hc"),
+            password = "rename-pass".toCharArray(),
+            journalDir = journalDir,
+            readOnlyShield = false,
+            overrideIterations = fastIter
+        ).use { vol ->
+            val fs = VaultFileSystem.mount(vol)
+            fs.createDirectory("/docs")
+            fs.writeFile("/docs/old_name.txt", payload)
+
+            // 1. Rename file to Thai Unicode name
+            fs.rename("/docs/old_name.txt", "เอกสารสำคัญ.txt")
+            assertArrayEquals(payload, fs.readFile("/docs/เอกสารสำคัญ.txt"))
+
+            // 2. Case-only rename on folder
+            fs.rename("/docs", "DOCS")
+            assertArrayEquals(payload, fs.readFile("/DOCS/เอกสารสำคัญ.txt"))
+
+            // 3. Rename non-empty folder to Thai name
+            fs.rename("/DOCS", "คลังเอกสาร")
+            assertArrayEquals(payload, fs.readFile("/คลังเอกสาร/เอกสารสำคัญ.txt"))
+
+            val report = fs.inspectIntegrity()
+            assertTrue("Container FAT must stay 100% healthy after renames", report.isHealthy)
+            assertEquals(1, report.totalFiles)
+            assertEquals(1, report.totalDirectories)
+        }
+    }
+
     private fun hexToBytes(hex: String): ByteArray {
         val clean = hex.trim()
         return ByteArray(clean.length / 2) { idx ->
