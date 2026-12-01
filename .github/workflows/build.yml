@@ -78,6 +78,6 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Custom Container Size Input (`v2.2.0`)**: Choose from quick presets (`4 MB`–`1 GB`) or enter any custom container size in **MB** or **GB** (`1 MB` up to `32 GB`) when creating a new VeraCrypt container
-            - **Compact Top Bar Mode Toggle & Slim Breadcrumb Bar**: Compact `Read-Only` / `Safe Write` pill sits cleanly in the top bar without overlapping the vault filename, while keeping the `Root (/)` folder bar ultra-slim
+            - **Silky-Smooth Photo Swiping (`v2.2.1`)**: Rebuilt the full-screen photo viewer with native Compose `HorizontalPager` physics, 48 MiB RAM-only full-image LRU caching (auto-wiped on lock), background prefetching of adjacent photos (`prev`/`next`), instant thumbnail placeholders, RGB_565 fast JPEG GPU upload, and spring double-tap zoom
+            - **Custom Container Size Input (`1 MB`–`32 GB` in MB/GB)** + Compact Non-Overlapping `Read-Only` / `Safe Write` Top Bar Pill + Ultra-Slim `Root (/)` Bar
             - **Built-in In-App Multi-Select Media, File & Export Folder Pickers** + Always Confirm Before Deleting + Post-Import & Post-Export Delete Prompts + In-Vault Live Search + `By NorthXbar` Credit + Hardware AES-CE XTS

@@ -998,6 +998,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val session = VaultSessionManager.activeSession.value ?: return
+        val cachedPhoto = if (MediaFileClassifier.isImage(entry.name)) {
+            VaultThumbnailLoader.getCachedFullImage(entry)
+        } else {
+            null
+        }
+        if (cachedPhoto != null) {
+            closeActivePreviewReader(_uiState.value.previewContent)
+            _uiState.update {
+                it.copy(isBusy = false, previewContent = InMemoryPreviewContent.ImagePreview(entry, cachedPhoto))
+            }
+            return
+        }
+
         val switchingPhoto = _uiState.value.previewContent is InMemoryPreviewContent.ImagePreview &&
             MediaFileClassifier.isImage(entry.name)
         closeActivePreviewReader(_uiState.value.previewContent)
@@ -1015,8 +1028,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             InMemoryPreviewContent.VideoStream(entry, reader)
                         }
                         MediaFileClassifier.isImage(entry.name) -> {
-                            val bytes = session.fileSystem.readFile(entry.path)
-                            val bmp = decodeBitmapSafely(bytes)
+                            val bmp = VaultThumbnailLoader.loadFullImage(entry)
                                 ?: throw IOException("ไม่สามารถถอดรหัสรูปภาพ '${entry.name}' ได้")
                             InMemoryPreviewContent.ImagePreview(entry, bmp)
                         }

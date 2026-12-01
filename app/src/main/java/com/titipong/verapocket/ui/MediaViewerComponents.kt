@@ -9,8 +9,12 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -32,6 +36,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -72,7 +78,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -91,7 +99,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.titipong.verapocket.fs.VaultFileEntry
 import com.titipong.verapocket.fs.VaultFileReader
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -223,30 +233,56 @@ private fun MediaImportOptionCard(
  * pinch-to-zoom, pan when zoomed, double-tap zoom, and tap-to-toggle overlay chrome.
  * Decrypted strictly in RAM — zero plaintext temp files written to disk.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun InAppImageViewerOverlay(
     entry: VaultFileEntry,
     bitmap: Bitmap,
     siblingMedia: List<VaultFileEntry>,
-    onNavigateTo: (VaultFileEntry) -> Unit,
-    onOpenExternal: () -> Unit,
-    onExport: () -> Unit,
+    onOpenExternal: (VaultFileEntry) -> Unit,
+    onExport: (VaultFileEntry) -> Unit,
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
 
-    var scale by remember(entry.path) { mutableFloatStateOf(1f) }
-    var offset by remember(entry.path) { mutableStateOf(Offset.Zero) }
-    var swipeOffsetX by remember(entry.path) { mutableFloatStateOf(0f) }
+    // Ensure the initial photo is immediately present in the shared RAM LRU cache
+    remember(entry.path, bitmap) {
+        VaultThumbnailLoader.putFullImage(entry, bitmap)
+        true
+    }
+
+    val pages = remember(siblingMedia, entry.path) {
+        if (siblingMedia.any { it.path == entry.path }) siblingMedia else listOf(entry)
+    }
+    val initialPage = remember(pages, entry.path) {
+        pages.indexOfFirst { it.path == entry.path }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { pages.size })
+    val coroutineScope = rememberCoroutineScope()
+
     var showControls by remember { mutableStateOf(true) }
+    var isCurrentPageZoomed by remember { mutableStateOf(false) }
 
-    val currentIndex = siblingMedia.indexOfFirst { it.path == entry.path }
-    val prevItem = if (currentIndex > 0) siblingMedia[currentIndex - 1] else null
-    val nextItem = if (currentIndex in 0 until siblingMedia.lastIndex) siblingMedia[currentIndex + 1] else null
+    val currentPage = pagerState.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    val activeEntry = pages[currentPage]
+    val hasPrev = currentPage > 0
+    val hasNext = currentPage < pages.lastIndex
 
-    val latestPrev by rememberUpdatedState(prevItem)
-    val latestNext by rememberUpdatedState(nextItem)
-    val latestNavigate by rememberUpdatedState(onNavigateTo)
+    // Reset zoom lock whenever page changes, and prefetch adjacent photos in RAM before the user swipes
+    LaunchedEffect(currentPage, pages) {
+        isCurrentPageZoomed = false
+        val prefetchOrder = listOf(currentPage + 1, currentPage - 1, currentPage + 2)
+        for (idx in prefetchOrder) {
+            if (idx in pages.indices) {
+                val target = pages[idx]
+                if (VaultThumbnailLoader.getCachedFullImage(target) == null) {
+                    launch(Dispatchers.IO) {
+                        VaultThumbnailLoader.loadFullImage(target)
+                    }
+                }
+            }
+        }
+    }
 
     Surface(
         color = Color.Black,
@@ -257,102 +293,26 @@ fun InAppImageViewerOverlay(
                 .fillMaxSize()
                 .safeDrawingPadding()
         ) {
-            // Swipeable (when scale == 1f) + Zoomable & pannable image canvas
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(entry.path) {
-                        val touchSlop = viewConfiguration.touchSlop
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            var totalSwipeDx = 0f
-                            var totalMove = 0f
-                            var isSwiping = false
-                            var wasMultiTouchOrZoomed = scale > 1.02f
-
-                            do {
-                                val event = awaitPointerEvent()
-                                val pressedCount = event.changes.count { it.pressed }
-                                if (pressedCount == 0) break
-
-                                val zoomChange = event.calculateZoom()
-                                val panChange = event.calculatePan()
-
-                                if (pressedCount >= 2 || scale > 1.02f) {
-                                    wasMultiTouchOrZoomed = true
-                                    isSwiping = false
-                                    swipeOffsetX = 0f
-                                    val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
-                                    scale = nextScale
-                                    offset = if (nextScale > 1.02f) {
-                                        Offset(offset.x + panChange.x, offset.y + panChange.y)
-                                    } else {
-                                        Offset.Zero
-                                    }
-                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                } else {
-                                    totalMove += abs(panChange.x) + abs(panChange.y)
-                                    if (!isSwiping && totalMove > touchSlop && abs(panChange.x) >= abs(panChange.y)) {
-                                        isSwiping = true
-                                    }
-                                    if (isSwiping) {
-                                        totalSwipeDx += panChange.x
-                                        val atBlockedEdge =
-                                            (totalSwipeDx > 0f && latestPrev == null) ||
-                                                (totalSwipeDx < 0f && latestNext == null)
-                                        swipeOffsetX = if (atBlockedEdge) totalSwipeDx * 0.25f else totalSwipeDx
-                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                    }
-                                }
-                            } while (event.changes.any { it.pressed })
-
-                            if (isSwiping && !wasMultiTouchOrZoomed && scale <= 1.02f) {
-                                val thresholdPx = (size.width * 0.16f).coerceIn(85f, 180f)
-                                when {
-                                    totalSwipeDx < -thresholdPx && latestNext != null -> {
-                                        swipeOffsetX = 0f
-                                        latestNavigate(latestNext!!)
-                                    }
-                                    totalSwipeDx > thresholdPx && latestPrev != null -> {
-                                        swipeOffsetX = 0f
-                                        latestNavigate(latestPrev!!)
-                                    }
-                                    else -> {
-                                        swipeOffsetX = 0f
-                                    }
-                                }
-                            } else {
-                                swipeOffsetX = 0f
-                            }
+            HorizontalPager(
+                state = pagerState,
+                beyondBoundsPageCount = 1,
+                pageSpacing = 12.dp,
+                userScrollEnabled = !isCurrentPageZoomed,
+                key = { idx -> pages[idx].path },
+                modifier = Modifier.fillMaxSize()
+            ) { pageIndex ->
+                val pageEntry = pages[pageIndex]
+                val isCurrent = pageIndex == pagerState.currentPage
+                ZoomablePhotoPage(
+                    entry = pageEntry,
+                    initialBitmap = if (pageEntry.path == entry.path) bitmap else null,
+                    isCurrentPage = isCurrent,
+                    onToggleControls = { showControls = !showControls },
+                    onZoomStateChanged = { zoomed ->
+                        if (isCurrent) {
+                            isCurrentPageZoomed = zoomed
                         }
                     }
-                    .pointerInput(entry.path) {
-                        detectTapGestures(
-                            onTap = { showControls = !showControls },
-                            onDoubleTap = {
-                                if (scale > 1.2f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
-                                }
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = entry.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x + swipeOffsetX
-                            translationY = offset.y
-                        }
                 )
             }
 
@@ -379,15 +339,15 @@ fun InAppImageViewerOverlay(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = entry.name,
+                            text = activeEntry.name,
                             color = Color.White,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val idxLabel = if (currentIndex >= 0 && siblingMedia.size > 1) {
-                            "รูปที่ ${currentIndex + 1}/${siblingMedia.size} • "
+                        val idxLabel = if (pages.size > 1) {
+                            "รูปที่ ${currentPage + 1}/${pages.size} • "
                         } else {
                             ""
                         }
@@ -399,14 +359,14 @@ fun InAppImageViewerOverlay(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = onOpenExternal) {
+                    IconButton(onClick = { onOpenExternal(activeEntry) }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = "เปิดด้วยแอปภายนอก",
                             tint = Color.White
                         )
                     }
-                    IconButton(onClick = onExport) {
+                    IconButton(onClick = { onExport(activeEntry) }) {
                         Icon(
                             imageVector = Icons.Default.Download,
                             contentDescription = "ส่งออกไฟล์",
@@ -418,7 +378,7 @@ fun InAppImageViewerOverlay(
 
             // Prev / Next navigation bar
             AnimatedVisibility(
-                visible = showControls && (prevItem != null || nextItem != null),
+                visible = showControls && pages.size > 1,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -432,26 +392,170 @@ fun InAppImageViewerOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(
-                        onClick = { prevItem?.let(onNavigateTo) },
-                        enabled = prevItem != null
+                        onClick = {
+                            if (hasPrev) {
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(currentPage - 1)
+                                }
+                            }
+                        },
+                        enabled = hasPrev
                     ) {
                         Icon(Icons.Default.ChevronLeft, contentDescription = null, tint = Color.White)
-                        Text("ก่อนหน้า", color = if (prevItem != null) Color.White else Color.Gray)
+                        Text("ก่อนหน้า", color = if (hasPrev) Color.White else Color.Gray)
                     }
                     Text(
-                        text = "เลื่อนซ้าย-ขวาได้",
+                        text = "${currentPage + 1} / ${pages.size}",
                         color = Color.LightGray,
                         style = MaterialTheme.typography.labelSmall
                     )
                     TextButton(
-                        onClick = { nextItem?.let(onNavigateTo) },
-                        enabled = nextItem != null
+                        onClick = {
+                            if (hasNext) {
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(currentPage + 1)
+                                }
+                            }
+                        },
+                        enabled = hasNext
                     ) {
-                        Text("ถัดไป", color = if (nextItem != null) Color.White else Color.Gray)
+                        Text("ถัดไป", color = if (hasNext) Color.White else Color.Gray)
                         Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color.White)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ZoomablePhotoPage(
+    entry: VaultFileEntry,
+    initialBitmap: Bitmap?,
+    isCurrentPage: Boolean,
+    onToggleControls: () -> Unit,
+    onZoomStateChanged: (Boolean) -> Unit
+) {
+    val cachedFull = remember(entry.path) {
+        initialBitmap ?: VaultThumbnailLoader.getCachedFullImage(entry)
+    }
+    val cachedThumb = remember(entry.path) {
+        VaultThumbnailLoader.getCachedImage(entry)
+    }
+    val fullBitmap by produceState<Bitmap?>(initialValue = cachedFull, key1 = entry.path) {
+        if (value == null) {
+            value = VaultThumbnailLoader.loadFullImage(entry)
+        }
+    }
+
+    var targetScale by remember(entry.path) { mutableFloatStateOf(1f) }
+    var isPinching by remember(entry.path) { mutableStateOf(false) }
+    var panOffset by remember(entry.path) { mutableStateOf(Offset.Zero) }
+
+    val animatedScale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "photoZoom"
+    )
+    val effectiveScale = if (isPinching) targetScale else animatedScale
+
+    LaunchedEffect(isCurrentPage) {
+        if (!isCurrentPage && targetScale > 1.01f) {
+            targetScale = 1f
+            panOffset = Offset.Zero
+        }
+    }
+    LaunchedEffect(targetScale > 1.02f, isCurrentPage) {
+        if (isCurrentPage) {
+            onZoomStateChanged(targetScale > 1.02f)
+        }
+    }
+
+    val latestToggleControls by rememberUpdatedState(onToggleControls)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(entry.path) {
+                detectTapGestures(
+                    onTap = { latestToggleControls() },
+                    onDoubleTap = {
+                        if (targetScale > 1.2f) {
+                            targetScale = 1f
+                            panOffset = Offset.Zero
+                        } else {
+                            targetScale = 2.5f
+                        }
+                    }
+                )
+            }
+            .pointerInput(entry.path) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount == 0) break
+
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+
+                        if (pressedCount >= 2 || targetScale > 1.02f) {
+                            isPinching = pressedCount >= 2
+                            val nextScale = (targetScale * zoomChange).coerceIn(1f, 5f)
+                            targetScale = nextScale
+                            if (nextScale > 1.02f) {
+                                val maxX = (size.width * (nextScale - 1f) / 2f).coerceAtLeast(0f)
+                                val maxY = (size.height * (nextScale - 1f) / 2f).coerceAtLeast(0f)
+                                panOffset = Offset(
+                                    x = (panOffset.x + panChange.x).coerceIn(-maxX, maxX),
+                                    y = (panOffset.y + panChange.y).coerceIn(-maxY, maxY)
+                                )
+                            } else {
+                                panOffset = Offset.Zero
+                            }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                        // When scale == 1f and single finger: DO NOT consume so HorizontalPager
+                        // handles horizontal swipe & fling natively at 60/120 FPS!
+                    } while (event.changes.any { it.pressed })
+                    isPinching = false
+                    if (targetScale <= 1.02f) {
+                        targetScale = 1f
+                        panOffset = Offset.Zero
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        val displayBmp = fullBitmap ?: cachedThumb
+        if (displayBmp != null) {
+            val imageBitmap = remember(displayBmp) { displayBmp.asImageBitmap() }
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = entry.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = effectiveScale
+                        scaleY = effectiveScale
+                        translationX = panOffset.x
+                        translationY = panOffset.y
+                    }
+            )
+            if (fullBitmap == null) {
+                CircularProgressIndicator(
+                    color = Color.White.copy(alpha = 0.7f),
+                    strokeWidth = 2.dp,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                )
+            }
+        } else {
+            CircularProgressIndicator(color = Color.White)
         }
     }
 }

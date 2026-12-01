@@ -1862,9 +1862,8 @@ private fun VaultExplorerScreen(
                     entry = preview.entry,
                     bitmap = preview.bitmap,
                     siblingMedia = siblingImages,
-                    onNavigateTo = viewModel::openEntryInMemory,
-                    onOpenExternal = { openExternally(preview.entry) },
-                    onExport = { startExportFlow(listOf(preview.entry)) },
+                    onOpenExternal = { active -> openExternally(active) },
+                    onExport = { active -> startExportFlow(listOf(active)) },
                     onClose = viewModel::closePreview
                 )
             }

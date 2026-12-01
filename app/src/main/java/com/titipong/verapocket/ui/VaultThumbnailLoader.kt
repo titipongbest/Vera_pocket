@@ -39,13 +39,16 @@ data class VideoThumbnailBundle(
 object VaultThumbnailLoader {
     private const val MAX_IMAGE_CACHE_KB = 16 * 1024 // 16 MiB
     private const val MAX_VIDEO_CACHE_KB = 16 * 1024 // 16 MiB
+    private const val MAX_FULL_IMAGE_CACHE_KB = 48 * 1024 // 48 MiB RAM-only cache for instant pager swipes
     private const val TARGET_IMAGE_THUMB_PX = 192
     private const val TARGET_VIDEO_THUMB_PX = 160
+    private const val MAX_FULL_IMAGE_EDGE_PX = 2048
     private const val EXIF_HEAD_PROBE_BYTES = 64 * 1024
     private const val MAX_IMAGE_BYTES_FOR_THUMB = 40L * 1024L * 1024L
 
     private val imageSemaphore = Semaphore(permits = 4)
     private val videoSemaphore = Semaphore(permits = 2)
+    private val fullImageSemaphore = Semaphore(permits = 2)
 
     private val imageCache = object : LruCache<String, Bitmap>(MAX_IMAGE_CACHE_KB) {
         override fun sizeOf(key: String, value: Bitmap): Int {
@@ -57,6 +60,12 @@ object VaultThumbnailLoader {
         override fun sizeOf(key: String, value: VideoThumbnailBundle): Int {
             val bytes = value.frames.sumOf { it.byteCount }
             return (bytes / 1024).coerceAtLeast(1)
+        }
+    }
+
+    private val fullImageCache = object : LruCache<String, Bitmap>(MAX_FULL_IMAGE_CACHE_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return (value.byteCount / 1024).coerceAtLeast(1)
         }
     }
 
@@ -73,9 +82,82 @@ object VaultThumbnailLoader {
         return videoCache.get(cacheKey(session.unlockedAtEpochMs, entry))
     }
 
+    fun getCachedFullImage(entry: VaultFileEntry): Bitmap? {
+        val session = VaultSessionManager.activeSession.value ?: return null
+        return fullImageCache.get(cacheKey(session.unlockedAtEpochMs, entry))
+    }
+
+    fun putFullImage(entry: VaultFileEntry, bitmap: Bitmap) {
+        val session = VaultSessionManager.activeSession.value ?: return
+        fullImageCache.put(cacheKey(session.unlockedAtEpochMs, entry), bitmap)
+    }
+
     fun clearAll() {
         imageCache.evictAll()
         videoCache.evictAll()
+        fullImageCache.evictAll()
+    }
+
+    /**
+     * Decrypts, downsamples (max 2048px edge for fast 60/120fps GPU texture upload), EXIF-rotates,
+     * and caches a full-screen image in RAM only (zero temp files; wiped on vault lock).
+     */
+    suspend fun loadFullImage(entry: VaultFileEntry): Bitmap? {
+        if (entry.isDirectory || entry.sizeBytes <= 0L) return null
+        if (!MediaFileClassifier.isImage(entry.name)) return null
+
+        val session = VaultSessionManager.activeSession.value ?: return null
+        val key = cacheKey(session.unlockedAtEpochMs, entry)
+        fullImageCache.get(key)?.let { return it }
+
+        return fullImageSemaphore.withPermit {
+            fullImageCache.get(key)?.let { return@withPermit it }
+            withContext(Dispatchers.IO) {
+                val active = VaultSessionManager.activeSession.value ?: return@withContext null
+                if (active.unlockedAtEpochMs != session.unlockedAtEpochMs || active.volume.isClosed) {
+                    return@withContext null
+                }
+                val bytes = runCatching { active.fileSystem.readFile(entry.path) }.getOrNull()
+                    ?: return@withContext null
+                try {
+                    val ext = MediaFileClassifier.extensionOf(entry.name)
+                    val preferRgb565 = ext == "jpg" || ext == "jpeg"
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+
+                    var sampleSize = 1
+                    while (bounds.outWidth / sampleSize > MAX_FULL_IMAGE_EDGE_PX ||
+                        bounds.outHeight / sampleSize > MAX_FULL_IMAGE_EDGE_PX
+                    ) {
+                        sampleSize *= 2
+                    }
+
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        if (preferRgb565) {
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                        }
+                    }
+                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                        ?: return@withContext null
+                    val orientation = runCatching {
+                        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                    val rotated = rotateBitmapIfNeeded(decoded, orientation)
+
+                    if (VaultSessionManager.activeSession.value?.unlockedAtEpochMs == session.unlockedAtEpochMs) {
+                        fullImageCache.put(key, rotated)
+                    }
+                    rotated
+                } finally {
+                    SecureBytes.wipe(bytes)
+                }
+            }
+        }
     }
 
     suspend fun loadImageThumbnail(entry: VaultFileEntry): Bitmap? {
