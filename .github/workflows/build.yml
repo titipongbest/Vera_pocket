@@ -78,6 +78,6 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android.
-            - **Silky-Smooth Photo Swiping (`v2.2.1`)**: Rebuilt the full-screen photo viewer with native Compose `HorizontalPager` physics, 48 MiB RAM-only full-image LRU caching (auto-wiped on lock), background prefetching of adjacent photos (`prev`/`next`), instant thumbnail placeholders, RGB_565 fast JPEG GPU upload, and spring double-tap zoom
-            - **Custom Container Size Input (`1 MB`–`32 GB` in MB/GB)** + Compact Non-Overlapping `Read-Only` / `Safe Write` Top Bar Pill + Ultra-Slim `Root (/)` Bar
-            - **Built-in In-App Multi-Select Media, File & Export Folder Pickers** + Always Confirm Before Deleting + Post-Import & Post-Export Delete Prompts + In-Vault Live Search + `By NorthXbar` Credit + Hardware AES-CE XTS
+            - **Media3 ExoPlayer + SurfaceView Video Engine (`v2.3.0`)**: Upgraded the in-app video player from legacy `MediaPlayer` + `TextureView` to **AndroidX Media3 ExoPlayer** + `SurfaceView` streaming directly from encrypted XTS sectors in RAM (fixes black-screen/audio-only HDR/HEVC/AV1 clips, fixes missing duration & unseekable MKV/WebM/fMP4/MOV/TS videos, with automatic decoder fallback and all pro gestures intact!)
+            - **Zero-Temp-File In-App PDF Viewer (`v2.3.0`)**: Open encrypted `.pdf` documents directly inside VeraPocket via seekable RAM proxy FD + `PdfRenderer` with pinch/double-tap zoom, smooth vertical scrolling, RAM page prefetching, and bottom page scrubber
+            - **Silky-Smooth HorizontalPager Photo Swiping** + Custom Container Size (`1 MB`–`32 GB`) + Built-in Multi-Select Import & Custom Export Folder Pickers + Always Confirm Before Deleting + `By NorthXbar` Credit

@@ -67,6 +67,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
@@ -1878,6 +1879,15 @@ private fun VaultExplorerScreen(
                     onClose = viewModel::closePreview
                 )
             }
+            is InMemoryPreviewContent.PdfStream -> {
+                InAppPdfViewerOverlay(
+                    entry = preview.entry,
+                    reader = preview.reader,
+                    onOpenExternal = { openExternally(preview.entry) },
+                    onExport = { startExportFlow(listOf(preview.entry)) },
+                    onClose = viewModel::closePreview
+                )
+            }
             is InMemoryPreviewContent.BinarySummary -> {
                 AlertDialog(
                     onDismissRequest = viewModel::closePreview,
@@ -2404,17 +2414,18 @@ private fun VaultEntryRow(
                     modifier = Modifier.size(40.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val isPdf = !entry.isDirectory && MediaFileClassifier.isPdf(entry.name)
                     Icon(
-                        imageVector = if (entry.isDirectory) {
-                            Icons.Default.Folder
-                        } else {
-                            Icons.AutoMirrored.Filled.InsertDriveFile
+                        imageVector = when {
+                            entry.isDirectory -> Icons.Default.Folder
+                            isPdf -> Icons.Default.PictureAsPdf
+                            else -> Icons.AutoMirrored.Filled.InsertDriveFile
                         },
                         contentDescription = null,
-                        tint = if (entry.isDirectory) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = when {
+                            entry.isDirectory -> MaterialTheme.colorScheme.primary
+                            isPdf -> Color(0xFFDC2626)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier.size(28.dp)
                     )

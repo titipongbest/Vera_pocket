@@ -69,6 +69,11 @@ sealed class InMemoryPreviewContent {
         val reader: VaultFileReader
     ) : InMemoryPreviewContent()
 
+    data class PdfStream(
+        val entry: VaultFileEntry,
+        val reader: VaultFileReader
+    ) : InMemoryPreviewContent()
+
     data class BinarySummary(
         val entry: VaultFileEntry,
         val sha256Hex: String,
@@ -1026,6 +1031,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                             // Stream directly from VeraCrypt XTS sectors without temp file or loading whole video into RAM
                             val reader = session.fileSystem.openFileReader(entry.path)
                             InMemoryPreviewContent.VideoStream(entry, reader)
+                        }
+                        MediaFileClassifier.isPdf(entry.name) -> {
+                            // Stream directly from VeraCrypt XTS sectors into PdfRenderer via seekable proxy FD
+                            val reader = session.fileSystem.openFileReader(entry.path)
+                            InMemoryPreviewContent.PdfStream(entry, reader)
                         }
                         MediaFileClassifier.isImage(entry.name) -> {
                             val bmp = VaultThumbnailLoader.loadFullImage(entry)
@@ -2209,8 +2219,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun closeActivePreviewReader(content: InMemoryPreviewContent?) {
-        if (content is InMemoryPreviewContent.VideoStream) {
-            runCatching { content.reader.close() }
+        when (content) {
+            is InMemoryPreviewContent.VideoStream -> runCatching { content.reader.close() }
+            is InMemoryPreviewContent.PdfStream -> runCatching { content.reader.close() }
+            else -> Unit
         }
     }
 

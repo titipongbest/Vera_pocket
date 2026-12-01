@@ -11,8 +11,8 @@ android {
         applicationId = "com.titipong.verapocket"
         minSdk = 26
         targetSdk = 34
-        versionCode = 21
-        versionName = "2.2.1"
+        versionCode = 22
+        versionName = "2.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -81,6 +81,8 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.documentfile)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.ui)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.bouncycastle.prov)
 

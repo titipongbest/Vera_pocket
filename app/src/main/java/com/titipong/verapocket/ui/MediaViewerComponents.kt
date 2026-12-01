@@ -1,12 +1,7 @@
 package com.titipong.verapocket.ui
 
 import android.graphics.Bitmap
-import android.graphics.SurfaceTexture
-import android.media.AudioAttributes
-import android.media.MediaDataSource
-import android.media.MediaPlayer
-import android.view.Surface
-import android.view.TextureView
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -23,6 +18,25 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.key
+import androidx.media3.common.AudioAttributes as Media3AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
+import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -122,6 +136,8 @@ object MediaFileClassifier {
     fun isImage(fileName: String): Boolean = extensionOf(fileName) in imageExtensions
 
     fun isVideo(fileName: String): Boolean = extensionOf(fileName) in videoExtensions
+
+    fun isPdf(fileName: String): Boolean = extensionOf(fileName) == "pdf"
 
     fun matchesFilter(entry: VaultFileEntry, filter: MediaFilter): Boolean {
         if (entry.isDirectory) return true
@@ -561,20 +577,59 @@ private fun ZoomablePhotoPage(
 }
 
 /**
- * Streams encrypted video on-the-fly from [VaultFileReader] directly into Android [MediaPlayer]
- * without writing a single plaintext byte to disk!
+ * Zero-temp-file Media3 [DataSource] streaming encrypted video on-the-fly directly from
+ * VeraCrypt XTS sectors in RAM via [VaultFileReader].
  */
-private class VaultStreamMediaDataSource(
+@OptIn(UnstableApi::class)
+private class VaultExoDataSource(
     private val reader: VaultFileReader
-) : MediaDataSource() {
-    override fun getSize(): Long = reader.sizeBytes
+) : BaseDataSource(/* isNetwork = */ false) {
+    private var openedUri: Uri? = null
+    private var position: Long = 0L
+    private var bytesRemaining: Long = 0L
+    private var opened: Boolean = false
 
-    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-        return reader.readAt(position, buffer, offset, size)
+    override fun open(dataSpec: DataSpec): Long {
+        openedUri = dataSpec.uri
+        transferInitializing(dataSpec)
+        val totalSize = reader.sizeBytes
+        if (dataSpec.position > totalSize) {
+            throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        }
+        position = dataSpec.position
+        val available = totalSize - position
+        bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            minOf(dataSpec.length, available)
+        } else {
+            available
+        }
+        opened = true
+        transferStarted(dataSpec)
+        return bytesRemaining
     }
 
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (bytesRemaining <= 0L) return C.RESULT_END_OF_INPUT
+        val toRead = minOf(length.toLong(), bytesRemaining).toInt()
+        val read = reader.readAt(position, buffer, offset, toRead)
+        if (read <= 0) return C.RESULT_END_OF_INPUT
+        position += read.toLong()
+        bytesRemaining -= read.toLong()
+        bytesTransferred(read)
+        return read
+    }
+
+    override fun getUri(): Uri? = openedUri
+
     override fun close() {
-        reader.close()
+        openedUri = null
+        if (opened) {
+            opened = false
+            transferEnded()
+        }
+        // Keep `reader` open because ExoPlayer closes & reopens DataSource on seeks;
+        // `reader` is closed cleanly by InAppVideoPlayerOverlay's DisposableEffect.
     }
 }
 
@@ -593,14 +648,18 @@ private data class VideoGestureFeedback(
 )
 
 /**
- * Full-Screen In-App Video Player streaming directly from VeraCrypt XTS sectors in RAM.
- * Supports:
+ * Full-Screen In-App Video Player powered by AndroidX Media3 ExoPlayer + SurfaceView,
+ * streaming directly from VeraCrypt XTS sectors in RAM (zero plaintext temp files).
+ *
+ * Fixes black-screen/audio-only HDR/HEVC/AV1 videos, missing duration, and unseekable
+ * MKV/WebM/fMP4/MOV/TS streams while preserving all pro gestures:
  * - Single tap anywhere: show/hide top & bottom controls (with auto-hide while playing)
  * - Double tap left: rewind 5s (stacks on rapid double-taps)
  * - Double tap right: forward 5s (stacks on rapid double-taps)
  * - Double tap center: toggle play / pause
- * - Horizontal drag anywhere: fast real-time scrubbing with live video frame updates
+ * - Horizontal drag anywhere: fast real-time scrubbing with live keyframe updates
  */
+@OptIn(UnstableApi::class)
 @Composable
 fun InAppVideoPlayerOverlay(
     entry: VaultFileEntry,
@@ -613,17 +672,17 @@ fun InAppVideoPlayerOverlay(
 ) {
     BackHandler(onBack = onClose)
 
+    val context = LocalContext.current
     val currentIndex = siblingVideos.indexOfFirst { it.path == entry.path }
     val prevVideo = if (currentIndex > 0) siblingVideos[currentIndex - 1] else null
     val nextVideo = if (currentIndex in 0 until siblingVideos.lastIndex) siblingVideos[currentIndex + 1] else null
 
-    var mediaPlayer by remember(entry.path) { mutableStateOf<MediaPlayer?>(null) }
     var isPrepared by remember(entry.path) { mutableStateOf(false) }
+    var isBuffering by remember(entry.path) { mutableStateOf(true) }
     var isPlaying by remember(entry.path) { mutableStateOf(false) }
     var isMuted by remember(entry.path) { mutableStateOf(false) }
-    var durationMs by remember(entry.path) { mutableIntStateOf(0) }
-    var positionMs by remember(entry.path) { mutableIntStateOf(0) }
-    var videoAspectRatio by remember(entry.path) { mutableFloatStateOf(16f / 9f) }
+    var durationMs by remember(entry.path) { mutableLongStateOf(0L) }
+    var positionMs by remember(entry.path) { mutableLongStateOf(0L) }
     var playerError by remember(entry.path) { mutableStateOf<String?>(null) }
 
     // Controls visibility & auto-hide timer
@@ -632,8 +691,8 @@ fun InAppVideoPlayerOverlay(
 
     // Horizontal drag real-time scrubbing state
     var isScrubbing by remember(entry.path) { mutableStateOf(false) }
-    var scrubStartPosMs by remember(entry.path) { mutableIntStateOf(0) }
-    var scrubTargetMs by remember(entry.path) { mutableIntStateOf(0) }
+    var scrubStartPosMs by remember(entry.path) { mutableLongStateOf(0L) }
+    var scrubTargetMs by remember(entry.path) { mutableLongStateOf(0L) }
     var isSliderDragging by remember(entry.path) { mutableStateOf(false) }
     var lastSliderLiveSeekMs by remember(entry.path) { mutableLongStateOf(0L) }
 
@@ -642,6 +701,81 @@ fun InAppVideoPlayerOverlay(
     var cumulativeSkipSec by remember(entry.path) { mutableIntStateOf(0) }
     var lastSkipZone by remember(entry.path) { mutableStateOf<GestureFeedbackZone?>(null) }
     var lastSkipAtMs by remember(entry.path) { mutableLongStateOf(0L) }
+
+    val exoPlayer = remember(entry.path, reader) {
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+        val audioAttrs = Media3AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        val dataSourceFactory = DataSource.Factory { VaultExoDataSource(reader) }
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+        val mediaUri = Uri.parse("verapocket://vault/${Uri.encode(entry.name)}")
+        val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
+            .createMediaSource(MediaItem.fromUri(mediaUri))
+
+        ExoPlayer.Builder(context, renderersFactory)
+            .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
+            .build()
+            .apply {
+                setMediaSource(mediaSource)
+                playWhenReady = true
+                prepare()
+            }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        isPrepared = true
+                        isBuffering = false
+                        val d = exoPlayer.duration
+                        if (d != C.TIME_UNSET && d > 0L) {
+                            durationMs = d
+                        }
+                    }
+                    Player.STATE_BUFFERING -> {
+                        isBuffering = true
+                    }
+                    Player.STATE_ENDED -> {
+                        isBuffering = false
+                        isPlaying = false
+                        val d = exoPlayer.duration
+                        if (d != C.TIME_UNSET && d > 0L) {
+                            durationMs = d
+                            positionMs = d
+                        }
+                        controlsVisible = true
+                    }
+                    Player.STATE_IDLE -> {
+                        isBuffering = false
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                isPlaying = false
+                playerError = "ไม่สามารถเล่นวิดีโอนี้ในแอปได้ (${error.errorCodeName})"
+                controlsVisible = true
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            runCatching { exoPlayer.release() }
+            runCatching { reader.close() }
+        }
+    }
 
     // Auto-clear gesture feedback pill after 750 ms
     LaunchedEffect(gestureFeedback?.id) {
@@ -660,58 +794,46 @@ fun InAppVideoPlayerOverlay(
         }
     }
 
-    // Poll playback position while playing (paused during drag/scrub to prevent flicker)
-    LaunchedEffect(mediaPlayer, isPrepared, isPlaying, isScrubbing, isSliderDragging) {
-        while (isPrepared && mediaPlayer != null) {
-            if (!isScrubbing && !isSliderDragging) {
-                runCatching {
-                    val mp = mediaPlayer ?: return@runCatching
-                    positionMs = mp.currentPosition.coerceAtLeast(0)
-                    if (durationMs <= 0 && mp.duration > 0) {
-                        durationMs = mp.duration
-                    }
+    // Poll playback position & duration while active (paused during drag/scrub to prevent flicker)
+    LaunchedEffect(exoPlayer, isPrepared, isPlaying, isScrubbing, isSliderDragging) {
+        while (true) {
+            if (isPrepared && !isScrubbing && !isSliderDragging) {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                positionMs = pos
+                val d = exoPlayer.duration
+                if (d != C.TIME_UNSET && d > 0L && d != durationMs) {
+                    durationMs = d
                 }
             }
             delay(200L)
         }
     }
 
-    DisposableEffect(entry.path) {
-        onDispose {
-            runCatching {
-                mediaPlayer?.stop()
-                mediaPlayer?.release()
-            }
-            mediaPlayer = null
-            runCatching { reader.close() }
-        }
+    fun seekExact(targetMs: Long) {
+        val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+        val clamped = targetMs.coerceIn(0L, maxDur)
+        positionMs = clamped
+        exoPlayer.setSeekParameters(SeekParameters.EXACT)
+        exoPlayer.seekTo(clamped)
     }
 
-    fun seekExact(targetMs: Int) {
-        val clamped = targetMs.coerceIn(0, durationMs.coerceAtLeast(0))
+    fun seekLiveKeyframe(targetMs: Long) {
+        val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+        val clamped = targetMs.coerceIn(0L, maxDur)
         positionMs = clamped
-        runCatching {
-            mediaPlayer?.seekTo(clamped.toLong(), MediaPlayer.SEEK_CLOSEST)
-        }
-    }
-
-    fun seekLiveKeyframe(targetMs: Int) {
-        val clamped = targetMs.coerceIn(0, durationMs.coerceAtLeast(0))
-        positionMs = clamped
-        runCatching {
-            mediaPlayer?.seekTo(clamped.toLong(), MediaPlayer.SEEK_CLOSEST_SYNC)
-        }
+        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        exoPlayer.seekTo(clamped)
     }
 
     fun togglePlayPause() {
-        val mp = mediaPlayer ?: return
         if (!isPrepared) return
-        if (isPlaying) {
-            runCatching { mp.pause() }
-            isPlaying = false
+        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+            exoPlayer.seekTo(0L)
+            exoPlayer.play()
+        } else if (exoPlayer.isPlaying) {
+            exoPlayer.pause()
         } else {
-            runCatching { mp.start() }
-            isPlaying = true
+            exoPlayer.play()
         }
     }
 
@@ -724,7 +846,7 @@ fun InAppVideoPlayerOverlay(
                 .fillMaxSize()
                 .safeDrawingPadding()
         ) {
-            // Video rendering surface + full gesture overlay (tap, double-tap L/C/R, horizontal real-time scrub)
+            // SurfaceView-backed ExoPlayer PlayerView + full gesture overlay
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -735,13 +857,13 @@ fun InAppVideoPlayerOverlay(
                                 controlsInteractTick++
                             },
                             onDoubleTap = { tapOffset ->
-                                if (!isPrepared || mediaPlayer == null) return@detectTapGestures
+                                if (!isPrepared) return@detectTapGestures
                                 val third = size.width / 3f
                                 val now = System.currentTimeMillis()
                                 when {
                                     tapOffset.x < third -> {
-                                        val curPos = runCatching { mediaPlayer?.currentPosition }.getOrNull() ?: positionMs
-                                        val target = (curPos - 5_000).coerceAtLeast(0)
+                                        val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                        val target = (curPos - 5_000L).coerceAtLeast(0L)
                                         seekExact(target)
                                         if (lastSkipZone == GestureFeedbackZone.LEFT && now - lastSkipAtMs < 1100L) {
                                             cumulativeSkipSec -= 5
@@ -756,8 +878,9 @@ fun InAppVideoPlayerOverlay(
                                         )
                                     }
                                     tapOffset.x > third * 2f -> {
-                                        val curPos = runCatching { mediaPlayer?.currentPosition }.getOrNull() ?: positionMs
-                                        val target = (curPos + 5_000).coerceAtMost(durationMs)
+                                        val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                        val upper = if (durationMs > 0L) durationMs else curPos + 5_000L
+                                        val target = (curPos + 5_000L).coerceAtMost(upper)
                                         seekExact(target)
                                         if (lastSkipZone == GestureFeedbackZone.RIGHT && now - lastSkipAtMs < 1100L) {
                                             cumulativeSkipSec += 5
@@ -772,12 +895,13 @@ fun InAppVideoPlayerOverlay(
                                         )
                                     }
                                     else -> {
+                                        val willPlay = !exoPlayer.isPlaying || exoPlayer.playbackState == Player.STATE_ENDED
                                         togglePlayPause()
                                         gestureFeedback = VideoGestureFeedback(
                                             zone = GestureFeedbackZone.CENTER,
-                                            label = if (isPlaying) "เล่นต่อ" else "หยุดชั่วคราว",
+                                            label = if (willPlay) "เล่นต่อ" else "หยุดชั่วคราว",
                                             isPlayPause = true,
-                                            isNowPlaying = isPlaying
+                                            isNowPlaying = willPlay
                                         )
                                     }
                                 }
@@ -787,33 +911,31 @@ fun InAppVideoPlayerOverlay(
                     .pointerInput(entry.path) {
                         var accumulatedPx = 0f
                         var lastSeekWallMs = 0L
-                        var lastSeekVideoMs = 0
+                        var lastSeekVideoMs = 0L
                         detectHorizontalDragGestures(
                             onDragStart = {
-                                if (!isPrepared || durationMs <= 0) return@detectHorizontalDragGestures
-                                val cur = runCatching { mediaPlayer?.currentPosition }.getOrNull() ?: positionMs
+                                if (!isPrepared || durationMs <= 0L) return@detectHorizontalDragGestures
+                                val cur = exoPlayer.currentPosition.coerceIn(0L, durationMs)
                                 accumulatedPx = 0f
-                                scrubStartPosMs = cur.coerceIn(0, durationMs)
-                                scrubTargetMs = scrubStartPosMs
+                                scrubStartPosMs = cur
+                                scrubTargetMs = cur
                                 lastSeekWallMs = 0L
-                                lastSeekVideoMs = scrubStartPosMs
+                                lastSeekVideoMs = cur
                                 isScrubbing = true
                             },
                             onHorizontalDrag = { change, dragAmount ->
-                                if (!isScrubbing || !isPrepared || durationMs <= 0) return@detectHorizontalDragGestures
+                                if (!isScrubbing || !isPrepared || durationMs <= 0L) return@detectHorizontalDragGestures
                                 change.consume()
                                 accumulatedPx += dragAmount
                                 val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                                // Full screen width drag scrubs 15s (short clips) up to 120s (long videos)
                                 val fullSweepMs = (durationMs.toFloat() * 0.6f).coerceIn(15_000f, 120_000f)
-                                val deltaMs = ((accumulatedPx / widthPx) * fullSweepMs).toInt()
-                                val target = (scrubStartPosMs + deltaMs).coerceIn(0, durationMs)
+                                val deltaMs = ((accumulatedPx / widthPx) * fullSweepMs).toLong()
+                                val target = (scrubStartPosMs + deltaMs).coerceIn(0L, durationMs)
                                 scrubTargetMs = target
                                 positionMs = target
 
-                                // Live keyframe seek every ~100ms so the video frame updates in real time!
                                 val now = System.currentTimeMillis()
-                                if (now - lastSeekWallMs >= 100L && abs(target - lastSeekVideoMs) >= 250) {
+                                if (now - lastSeekWallMs >= 90L && abs(target - lastSeekVideoMs) >= 200L) {
                                     lastSeekWallMs = now
                                     lastSeekVideoMs = target
                                     seekLiveKeyframe(target)
@@ -835,91 +957,37 @@ fun InAppVideoPlayerOverlay(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        TextureView(ctx).apply {
-                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(
-                                    surfaceTexture: SurfaceTexture,
-                                    width: Int,
-                                    height: Int
-                                ) {
-                                    val surface = Surface(surfaceTexture)
-                                    val dataSource = VaultStreamMediaDataSource(reader)
-                                    val mp = MediaPlayer()
-                                    mediaPlayer = mp
-                                    runCatching {
-                                        mp.setAudioAttributes(
-                                            AudioAttributes.Builder()
-                                                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                                .build()
-                                        )
-                                        mp.setSurface(surface)
-                                        mp.setDataSource(dataSource)
-                                        mp.setOnVideoSizeChangedListener { _, w, h ->
-                                            if (w > 0 && h > 0) {
-                                                videoAspectRatio = w.toFloat() / h.toFloat()
-                                            }
-                                        }
-                                        mp.setOnPreparedListener { ready ->
-                                            isPrepared = true
-                                            durationMs = ready.duration.coerceAtLeast(0)
-                                            ready.start()
-                                            isPlaying = true
-                                        }
-                                        mp.setOnCompletionListener {
-                                            isPlaying = false
-                                            positionMs = durationMs
-                                            controlsVisible = true
-                                        }
-                                        mp.setOnErrorListener { _, what, extra ->
-                                            playerError = "ไม่สามารถเล่นวิดีโอนี้ได้ในตัวเล่นพื้นฐาน (Codec $what/$extra)"
-                                            isPrepared = false
-                                            isPlaying = false
-                                            controlsVisible = true
-                                            true
-                                        }
-                                        mp.prepareAsync()
-                                    }.onFailure { err ->
-                                        playerError = "เปิดสตรีมวิดีโอไม่สำเร็จ: ${err.message}"
-                                        controlsVisible = true
-                                    }
-                                }
-
-                                override fun onSurfaceTextureSizeChanged(
-                                    surfaceTexture: SurfaceTexture,
-                                    width: Int,
-                                    height: Int
-                                ) = Unit
-
-                                override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
-                                    runCatching {
-                                        mediaPlayer?.stop()
-                                        mediaPlayer?.release()
-                                    }
-                                    mediaPlayer = null
-                                    return true
-                                }
-
-                                override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) = Unit
+                key(entry.path) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                keepScreenOn = true
+                                player = exoPlayer
                             }
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(videoAspectRatio.coerceIn(0.4f, 2.5f))
-                )
+                        },
+                        update = { view ->
+                            if (view.player !== exoPlayer) {
+                                view.player = exoPlayer
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
 
-                if (!isPrepared && playerError == null) {
+                if ((!isPrepared || isBuffering) && playerError == null && !isScrubbing) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = Color(0xFF34D399))
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "กำลังถอดรหัสสตรีมวิดีโอ On-the-fly...",
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        if (!isPrepared) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "กำลังถอดรหัสสตรีมวิดีโอ On-the-fly...",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
 
@@ -948,14 +1016,14 @@ fun InAppVideoPlayerOverlay(
 
             // Real-time horizontal scrub HUD overlay
             AnimatedVisibility(
-                visible = isScrubbing && durationMs > 0,
+                visible = isScrubbing && durationMs > 0L,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.Center)
             ) {
-                val deltaSec = (scrubTargetMs - scrubStartPosMs) / 1000
-                val deltaText = if (deltaSec >= 0) "+${deltaSec} วิ" else "${deltaSec} วิ"
-                val progress = (scrubTargetMs.toFloat() / durationMs.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                val deltaSec = (scrubTargetMs - scrubStartPosMs) / 1000L
+                val deltaText = if (deltaSec >= 0L) "+${deltaSec} วิ" else "${deltaSec} วิ"
+                val progress = (scrubTargetMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
                 Surface(
                     color = Color.Black.copy(alpha = 0.78f),
                     shape = RoundedCornerShape(14.dp)
@@ -975,7 +1043,7 @@ fun InAppVideoPlayerOverlay(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = deltaText,
-                            color = if (deltaSec >= 0) Color(0xFF34D399) else Color(0xFFFBBF24),
+                            color = if (deltaSec >= 0L) Color(0xFF34D399) else Color(0xFFFBBF24),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1078,8 +1146,7 @@ fun InAppVideoPlayerOverlay(
                         onClick = {
                             controlsInteractTick++
                             isMuted = !isMuted
-                            val vol = if (isMuted) 0f else 1f
-                            runCatching { mediaPlayer?.setVolume(vol, vol) }
+                            exoPlayer.volume = if (isMuted) 0f else 1f
                         }
                     ) {
                         Icon(
@@ -1118,18 +1185,18 @@ fun InAppVideoPlayerOverlay(
                         .background(Color.Black.copy(alpha = 0.75f))
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    val safeDuration = durationMs.coerceAtLeast(1)
+                    val safeDuration = durationMs.coerceAtLeast(1L)
                     Slider(
-                        value = positionMs.coerceIn(0, safeDuration).toFloat(),
+                        value = positionMs.coerceIn(0L, safeDuration).toFloat(),
                         onValueChange = { target ->
                             isSliderDragging = true
                             controlsInteractTick++
-                            val targetInt = target.toInt()
-                            positionMs = targetInt
+                            val targetLong = target.toLong()
+                            positionMs = targetLong
                             val now = System.currentTimeMillis()
-                            if (now - lastSliderLiveSeekMs >= 100L) {
+                            if (now - lastSliderLiveSeekMs >= 90L) {
                                 lastSliderLiveSeekMs = now
-                                seekLiveKeyframe(targetInt)
+                                seekLiveKeyframe(targetLong)
                             }
                         },
                         onValueChangeFinished = {
@@ -1138,7 +1205,7 @@ fun InAppVideoPlayerOverlay(
                             controlsInteractTick++
                         },
                         valueRange = 0f..safeDuration.toFloat(),
-                        enabled = isPrepared && durationMs > 0,
+                        enabled = isPrepared && durationMs > 0L,
                         colors = SliderDefaults.colors(
                             thumbColor = Color(0xFF34D399),
                             activeTrackColor = Color(0xFF34D399)
@@ -1182,7 +1249,7 @@ fun InAppVideoPlayerOverlay(
                         IconButton(
                             onClick = {
                                 controlsInteractTick++
-                                seekExact((positionMs - 5_000).coerceAtLeast(0))
+                                seekExact((positionMs - 5_000L).coerceAtLeast(0L))
                             },
                             enabled = isPrepared
                         ) {
@@ -1207,7 +1274,8 @@ fun InAppVideoPlayerOverlay(
                         IconButton(
                             onClick = {
                                 controlsInteractTick++
-                                seekExact((positionMs + 5_000).coerceAtMost(durationMs))
+                                val upper = if (durationMs > 0L) durationMs else positionMs + 5_000L
+                                seekExact((positionMs + 5_000L).coerceAtMost(upper))
                             },
                             enabled = isPrepared
                         ) {
@@ -1231,12 +1299,12 @@ fun InAppVideoPlayerOverlay(
     }
 }
 
-private fun formatDurationMs(ms: Int): String {
-    val totalSec = (ms / 1000).coerceAtLeast(0)
-    val hrs = totalSec / 3600
-    val mins = (totalSec % 3600) / 60
-    val secs = totalSec % 60
-    return if (hrs > 0) {
+private fun formatDurationMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val hrs = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hrs > 0L) {
         String.format(Locale.US, "%d:%02d:%02d", hrs, mins, secs)
     } else {
         String.format(Locale.US, "%02d:%02d", mins, secs)
