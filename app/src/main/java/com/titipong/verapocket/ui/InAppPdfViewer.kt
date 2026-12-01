@@ -3,6 +3,7 @@ package com.titipong.verapocket.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.os.Handler
 import android.os.HandlerThread
@@ -94,48 +95,68 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import kotlin.math.roundToInt
 
+private data class PdfRenderSlice(
+    val sliceIndex: Int,
+    val pageIndex: Int,
+    val scale: Float,
+    val widthPx: Int,
+    val topPx: Int,
+    val heightPx: Int,
+    val isFirstSliceOfPage: Boolean,
+    val isLastSliceOfPage: Boolean
+)
+
 private class ZeroTempPdfSession(
     private val reader: VaultFileReader,
     private val proxyThread: HandlerThread,
     private val pfd: ParcelFileDescriptor,
-    private val renderer: PdfRenderer
+    private val renderer: PdfRenderer,
+    val slices: List<PdfRenderSlice>,
+    private val pageStartSliceIndices: IntArray
 ) {
     val pageCount: Int = renderer.pageCount
     private val renderMutex = Mutex()
-    private val pageCache = object : LruCache<Int, Bitmap>(32 * 1024) {
+    private val sliceCache = object : LruCache<Int, Bitmap>(40 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
-    private val aspectRatios = HashMap<Int, Float>()
     @Volatile
     private var closed = false
 
-    fun getCachedPage(index: Int): Bitmap? = pageCache.get(index)
+    fun getCachedSlice(sliceIndex: Int): Bitmap? = sliceCache.get(sliceIndex)
 
-    fun getKnownAspectRatio(index: Int): Float = aspectRatios[index] ?: (1f / 1.414f)
+    fun firstSliceIndexForPage(pageIndex: Int): Int {
+        if (pageStartSliceIndices.isEmpty()) return 0
+        return pageStartSliceIndices[pageIndex.coerceIn(0, pageStartSliceIndices.lastIndex)]
+    }
 
-    suspend fun renderPage(index: Int, targetWidthPx: Int = 1440): Bitmap? {
-        if (closed || index !in 0 until pageCount) return null
-        pageCache.get(index)?.let { return it }
+    suspend fun renderSlice(slice: PdfRenderSlice): Bitmap? {
+        if (closed || slice.pageIndex !in 0 until pageCount) return null
+        sliceCache.get(slice.sliceIndex)?.let { return it }
 
         return renderMutex.withLock {
             if (closed) return@withLock null
-            pageCache.get(index)?.let { return@withLock it }
+            sliceCache.get(slice.sliceIndex)?.let { return@withLock it }
             withContext(Dispatchers.IO) {
                 if (closed) return@withContext null
                 runCatching {
-                    renderer.openPage(index).use { page ->
-                        val pw = page.width.coerceAtLeast(1)
-                        val ph = page.height.coerceAtLeast(1)
-                        val ratio = pw.toFloat() / ph.toFloat()
-                        aspectRatios[index] = ratio
-
-                        val outW = targetWidthPx.coerceIn(720, 1800)
-                        val outH = (outW / ratio).roundToInt().coerceIn(320, 3200)
-                        val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                    renderer.openPage(slice.pageIndex).use { page ->
+                        val bmp = Bitmap.createBitmap(
+                            slice.widthPx.coerceAtLeast(1),
+                            slice.heightPx.coerceAtLeast(1),
+                            Bitmap.Config.ARGB_8888
+                        )
                         Canvas(bmp).drawColor(android.graphics.Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        // Strict uniform X/Y scaling + vertical offset so tall or ultra-wide pages
+                        // never get squished or stretched, and stay well within GPU texture limits.
+                        val matrix = Matrix().apply {
+                            setScale(slice.scale, slice.scale)
+                            if (slice.topPx > 0) {
+                                postTranslate(0f, -slice.topPx.toFloat())
+                            }
+                        }
+                        page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         if (!closed) {
-                            pageCache.put(index, bmp)
+                            sliceCache.put(slice.sliceIndex, bmp)
                         }
                         bmp
                     }
@@ -147,7 +168,7 @@ private class ZeroTempPdfSession(
     fun close() {
         if (closed) return
         closed = true
-        pageCache.evictAll()
+        sliceCache.evictAll()
         runCatching { renderer.close() }
         runCatching { pfd.close() }
         runCatching { reader.close() }
@@ -155,6 +176,12 @@ private class ZeroTempPdfSession(
     }
 
     companion object {
+        private const val NORMAL_TARGET_WIDTH_PX = 1440f
+        private const val TALL_TARGET_WIDTH_PX = 1280f
+        private const val NORMAL_MAX_TILE_HEIGHT_PX = 2400
+        private const val TALL_MAX_TILE_HEIGHT_PX = 2048
+        private const val MAX_TILES_PER_PAGE = 64
+
         fun open(context: Context, reader: VaultFileReader): ZeroTempPdfSession {
             val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
                 ?: throw IOException("StorageManager ไม่พร้อมใช้งาน")
@@ -195,7 +222,56 @@ private class ZeroTempPdfSession(
                 runCatching { thread.quitSafely() }
                 throw e
             }
-            return ZeroTempPdfSession(reader, thread, pfd, renderer)
+
+            // Inspect native page bounds once (fast metadata only, no pixels rendered) and
+            // split any tall page into seamless vertical tiles with identical X/Y uniform scale.
+            val totalPages = renderer.pageCount
+            val slices = ArrayList<PdfRenderSlice>(totalPages.coerceAtLeast(1))
+            val pageStarts = IntArray(totalPages)
+            try {
+                for (pageIdx in 0 until totalPages) {
+                    pageStarts[pageIdx] = slices.size
+                    val (pw, ph) = renderer.openPage(pageIdx).use { page ->
+                        page.width.coerceAtLeast(1) to page.height.coerceAtLeast(1)
+                    }
+                    val isTallPage = ph.toFloat() / pw.toFloat() > 2.2f
+                    val maxTileH = if (isTallPage) TALL_MAX_TILE_HEIGHT_PX else NORMAL_MAX_TILE_HEIGHT_PX
+                    val maxTotalH = maxTileH * MAX_TILES_PER_PAGE
+                    val desiredW = if (isTallPage) TALL_TARGET_WIDTH_PX else NORMAL_TARGET_WIDTH_PX
+                    var scale = desiredW / pw.toFloat()
+                    if (ph.toFloat() * scale > maxTotalH) {
+                        scale = maxTotalH.toFloat() / ph.toFloat()
+                    }
+                    val outW = (pw.toFloat() * scale).roundToInt().coerceAtLeast(1)
+                    val exactScale = outW.toFloat() / pw.toFloat()
+                    val totalH = (ph.toFloat() * exactScale).roundToInt().coerceAtLeast(1)
+
+                    var top = 0
+                    while (top < totalH) {
+                        val tileH = minOf(maxTileH, totalH - top)
+                        slices.add(
+                            PdfRenderSlice(
+                                sliceIndex = slices.size,
+                                pageIndex = pageIdx,
+                                scale = exactScale,
+                                widthPx = outW,
+                                topPx = top,
+                                heightPx = tileH,
+                                isFirstSliceOfPage = (top == 0),
+                                isLastSliceOfPage = (top + tileH >= totalH)
+                            )
+                        )
+                        top += tileH
+                    }
+                }
+            } catch (e: Throwable) {
+                runCatching { renderer.close() }
+                runCatching { pfd.close() }
+                runCatching { thread.quitSafely() }
+                throw e
+            }
+
+            return ZeroTempPdfSession(reader, thread, pfd, renderer, slices, pageStarts)
         }
     }
 }
@@ -242,7 +318,7 @@ fun InAppPdfViewerOverlay(
             runCatching { ZeroTempPdfSession.open(context, reader) }
         }
         opened.onSuccess { session ->
-            if (session.pageCount <= 0) {
+            if (session.pageCount <= 0 || session.slices.isEmpty()) {
                 session.close()
                 openError = "ไฟล์ PDF นี้ไม่มีหน้าเอกสารที่แสดงได้"
             } else {
@@ -267,18 +343,21 @@ fun InAppPdfViewerOverlay(
     }
 
     val totalPages = pdfSession?.pageCount ?: 0
-    val currentPageIndex by remember {
-        derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (totalPages - 1).coerceAtLeast(0)) }
+    val totalSlices = pdfSession?.slices?.size ?: 0
+    val currentSliceIndex by remember(totalSlices) {
+        derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (totalSlices - 1).coerceAtLeast(0)) }
     }
+    val currentPageIndex = pdfSession?.slices?.getOrNull(currentSliceIndex)?.pageIndex ?: 0
     var sliderDragPage by remember(entry.path) { mutableIntStateOf(-1) }
 
-    // Prefetch next & previous PDF page in RAM for smooth continuous scrolling
-    LaunchedEffect(pdfSession, currentPageIndex) {
+    // Prefetch adjacent slices in RAM for silky continuous scrolling on both normal & very tall pages
+    LaunchedEffect(pdfSession, currentSliceIndex) {
         val session = pdfSession ?: return@LaunchedEffect
-        for (idx in listOf(currentPageIndex + 1, currentPageIndex + 2, currentPageIndex - 1)) {
-            if (idx in 0 until session.pageCount && session.getCachedPage(idx) == null) {
+        for (idx in listOf(currentSliceIndex + 1, currentSliceIndex + 2, currentSliceIndex - 1)) {
+            if (idx in session.slices.indices && session.getCachedSlice(idx) == null) {
+                val slice = session.slices[idx]
                 launch(Dispatchers.IO) {
-                    session.renderPage(idx)
+                    session.renderSlice(slice)
                 }
             }
         }
@@ -396,7 +475,7 @@ fun InAppPdfViewerOverlay(
                                 top = 68.dp,
                                 bottom = if (totalPages > 1) 112.dp else 24.dp
                             ),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.Top,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
@@ -406,8 +485,8 @@ fun InAppPdfViewerOverlay(
                                     translationY = panOffset.y
                                 }
                         ) {
-                            items(count = session.pageCount, key = { it }) { pageIdx ->
-                                PdfPageCard(session = session, pageIndex = pageIdx)
+                            items(count = session.slices.size, key = { session.slices[it].sliceIndex }) { idx ->
+                                PdfSliceCard(session = session, slice = session.slices[idx])
                             }
                         }
                     }
@@ -494,10 +573,11 @@ fun InAppPdfViewerOverlay(
                             sliderDragPage = v.roundToInt().coerceIn(0, totalPages - 1)
                         },
                         onValueChangeFinished = {
-                            val target = sliderDragPage.coerceIn(0, totalPages - 1)
+                            val targetPage = sliderDragPage.coerceIn(0, totalPages - 1)
                             sliderDragPage = -1
+                            val targetSlice = pdfSession?.firstSliceIndexForPage(targetPage) ?: 0
                             coroutineScope.launch {
-                                listState.scrollToItem(target)
+                                listState.scrollToItem(targetSlice)
                             }
                         },
                         valueRange = 0f..(totalPages - 1).toFloat(),
@@ -514,8 +594,11 @@ fun InAppPdfViewerOverlay(
                         TextButton(
                             enabled = currentPageIndex > 0,
                             onClick = {
+                                val targetSlice = pdfSession?.firstSliceIndexForPage(
+                                    (currentPageIndex - 1).coerceAtLeast(0)
+                                ) ?: 0
                                 coroutineScope.launch {
-                                    listState.animateScrollToItem((currentPageIndex - 1).coerceAtLeast(0))
+                                    listState.animateScrollToItem(targetSlice)
                                 }
                             }
                         ) {
@@ -531,8 +614,11 @@ fun InAppPdfViewerOverlay(
                         TextButton(
                             enabled = currentPageIndex < totalPages - 1,
                             onClick = {
+                                val targetSlice = pdfSession?.firstSliceIndexForPage(
+                                    (currentPageIndex + 1).coerceAtMost(totalPages - 1)
+                                ) ?: 0
                                 coroutineScope.launch {
-                                    listState.animateScrollToItem((currentPageIndex + 1).coerceAtMost(totalPages - 1))
+                                    listState.animateScrollToItem(targetSlice)
                                 }
                             }
                         ) {
@@ -547,70 +633,82 @@ fun InAppPdfViewerOverlay(
 }
 
 @Composable
-private fun PdfPageCard(
+private fun PdfSliceCard(
     session: ZeroTempPdfSession,
-    pageIndex: Int
+    slice: PdfRenderSlice
 ) {
-    val pageBmp by produceState<Bitmap?>(
-        initialValue = session.getCachedPage(pageIndex),
+    val sliceBmp by produceState<Bitmap?>(
+        initialValue = session.getCachedSlice(slice.sliceIndex),
         key1 = session,
-        key2 = pageIndex
+        key2 = slice.sliceIndex
     ) {
         if (value == null) {
-            value = session.renderPage(pageIndex)
+            value = session.renderSlice(slice)
         }
     }
 
-    val aspect = remember(pageBmp, pageIndex) {
-        val bmp = pageBmp
-        if (bmp != null && bmp.height > 0) {
-            (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.4f, 2.5f)
-        } else {
-            session.getKnownAspectRatio(pageIndex).coerceIn(0.4f, 2.5f)
-        }
+    // Exact natural aspect ratio of this slice — never clamped to arbitrary 0.4..2.5 bounds!
+    val exactAspect = remember(slice.widthPx, slice.heightPx) {
+        (slice.widthPx.toFloat() / slice.heightPx.coerceAtLeast(1).toFloat()).coerceAtLeast(0.05f)
+    }
+    val shape = remember(slice.isFirstSliceOfPage, slice.isLastSliceOfPage) {
+        RoundedCornerShape(
+            topStart = if (slice.isFirstSliceOfPage) 6.dp else 0.dp,
+            topEnd = if (slice.isFirstSliceOfPage) 6.dp else 0.dp,
+            bottomStart = if (slice.isLastSliceOfPage) 6.dp else 0.dp,
+            bottomEnd = if (slice.isLastSliceOfPage) 6.dp else 0.dp
+        )
     }
 
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = Color.White,
-        shadowElevation = 3.dp,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(aspect)
-            .clip(RoundedCornerShape(6.dp))
+            .padding(bottom = if (slice.isLastSliceOfPage) 10.dp else 0.dp)
     ) {
-        val bmp = pageBmp
-        if (bmp != null) {
-            val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
-            Box(Modifier.fillMaxSize()) {
-                Image(
-                    bitmap = imageBitmap,
-                    contentDescription = "หน้า ${pageIndex + 1}",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Surface(
-                    color = Color.Black.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(4.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(6.dp)
-                ) {
-                    Text(
-                        text = "${pageIndex + 1}",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        Surface(
+            shape = shape,
+            color = Color.White,
+            shadowElevation = if (slice.isFirstSliceOfPage && slice.isLastSliceOfPage) 3.dp else 0.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(exactAspect)
+                .clip(shape)
+        ) {
+            val bmp = sliceBmp
+            if (bmp != null) {
+                val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
+                Box(Modifier.fillMaxSize()) {
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = "หน้า ${slice.pageIndex + 1}",
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (slice.isLastSliceOfPage) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                        ) {
+                            Text(
+                                text = "${slice.pageIndex + 1}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(28.dp)
                     )
                 }
-            }
-        } else {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(28.dp)
-                )
             }
         }
     }
