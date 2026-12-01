@@ -78,6 +78,6 @@ jobs:
           make_latest: true
           body: |
             Download **VeraPocket-v${{ steps.ver.outputs.name }}.apk** below to install on Android *(signed with official VeraPocket Release Key — updates seamlessly over v2.4.2+)*.
-            - **Seamless Hairline PDF Page Spacing (`v2.4.5`)**: Reduced spacing between PDF pages to a single crisp `1.dp` hairline divider with straight edge-to-edge pages for smooth continuous reading
-            - **Tall / Ultra-Wide PDF Page Fix (`v2.4.4`)**: Uniform-scale seamless vertical tile rendering (`PdfRenderer` affine Matrix) eliminates squishing/distortion on very tall PDF pages while staying razor-sharp and RAM-friendly
+            - **Landscape Fullscreen Video Mode (`v2.4.6`)**: Added a 1-tap **Fullscreen / Landscape (`⛶`)** button in the in-app Media3 video player with seamless zero-flicker rotation (`SCREEN_ORIENTATION_SENSOR_LANDSCAPE`), immersive edge-to-edge hidden system bars, Back-button exit-fullscreen-first behavior, and automatic portrait restore on close
+            - **Seamless Hairline PDF Page Spacing & Tall Page Fix (`v2.4.4–v2.4.5`)**: Uniform-scale vertical tile rendering with edge-to-edge pages and a crisp single `1.dp` hairline divider
             - **Lock Notification Bar, Original File Dates, Atomic Rename/Details & Media3 Video**: High-visibility zero-sound lock notification bar, preserved Created/Modified dates on import/export, atomic rename, rich details, HDR/HEVC/MKV/WebM playback, built-in multi-select import & custom export pickers, and `By NorthXbar` credit

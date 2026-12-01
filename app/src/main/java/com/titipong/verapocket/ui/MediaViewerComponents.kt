@@ -1,8 +1,15 @@
 package com.titipong.verapocket.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -25,6 +32,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
@@ -46,6 +54,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -65,6 +74,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward5
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PermMedia
@@ -670,9 +681,47 @@ fun InAppVideoPlayerOverlay(
     onExport: () -> Unit,
     onClose: () -> Unit
 ) {
-    BackHandler(onBack = onClose)
-
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    var isLandscapeFullscreen by remember { mutableStateOf(false) }
+    var isLandscapeVideo by remember(entry.path) { mutableStateOf(false) }
+
+    BackHandler {
+        if (isLandscapeFullscreen) {
+            isLandscapeFullscreen = false
+        } else {
+            onClose()
+        }
+    }
+
+    // Apply landscape orientation & immersive system bars when toggled to fullscreen
+    LaunchedEffect(isLandscapeFullscreen, activity) {
+        val act = activity ?: return@LaunchedEffect
+        val window = act.window
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        if (isLandscapeFullscreen) {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            insetsController.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // Always restore orientation & system bars when leaving the video player
+    DisposableEffect(activity) {
+        onDispose {
+            val act = activity ?: return@onDispose
+            runCatching {
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                WindowCompat.getInsetsController(act.window, act.window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
     val currentIndex = siblingVideos.indexOfFirst { it.path == entry.path }
     val prevVideo = if (currentIndex > 0) siblingVideos[currentIndex - 1] else null
     val nextVideo = if (currentIndex in 0 until siblingVideos.lastIndex) siblingVideos[currentIndex + 1] else null
@@ -729,6 +778,12 @@ fun InAppVideoPlayerOverlay(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    isLandscapeVideo = videoSize.width > videoSize.height
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_READY -> {
@@ -842,9 +897,13 @@ fun InAppVideoPlayerOverlay(
         modifier = Modifier.fillMaxSize()
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
+            modifier = if (isLandscapeFullscreen) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+            }
         ) {
             // SurfaceView-backed ExoPlayer PlayerView + full gesture overlay
             Box(
@@ -1115,10 +1174,16 @@ fun InAppVideoPlayerOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color.Black.copy(alpha = 0.7f))
+                        .then(if (isLandscapeFullscreen) Modifier.displayCutoutPadding() else Modifier)
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onClose) {
+                    IconButton(onClick = {
+                        if (isLandscapeFullscreen) {
+                            isLandscapeFullscreen = false
+                        }
+                        onClose()
+                    }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "ปิด",
@@ -1183,7 +1248,8 @@ fun InAppVideoPlayerOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color.Black.copy(alpha = 0.75f))
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .then(if (isLandscapeFullscreen) Modifier.displayCutoutPadding() else Modifier)
+                        .padding(horizontal = 16.dp, vertical = if (isLandscapeFullscreen) 6.dp else 12.dp)
                 ) {
                     val safeDuration = durationMs.coerceAtLeast(1L)
                     Slider(
@@ -1214,21 +1280,45 @@ fun InAppVideoPlayerOverlay(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = formatDurationMs(positionMs),
+                            text = "${formatDurationMs(positionMs)} / ${formatDurationMs(durationMs)}",
                             color = Color.LightGray,
                             style = MaterialTheme.typography.labelSmall
                         )
-                        Text(
-                            text = formatDurationMs(durationMs),
-                            color = Color.LightGray,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    controlsInteractTick++
+                                    isLandscapeFullscreen = !isLandscapeFullscreen
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isLandscapeFullscreen) {
+                                        Icons.Default.FullscreenExit
+                                    } else {
+                                        Icons.Default.Fullscreen
+                                    },
+                                    contentDescription = if (isLandscapeFullscreen) {
+                                        "ออกจากเต็มจอแนวนอน"
+                                    } else {
+                                        "เต็มจอแนวนอน"
+                                    },
+                                    tint = if (isLandscapeFullscreen || isLandscapeVideo) {
+                                        Color(0xFF34D399)
+                                    } else {
+                                        Color.White
+                                    },
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
                     }
 
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(if (isLandscapeFullscreen) 2.dp else 6.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1262,12 +1352,12 @@ fun InAppVideoPlayerOverlay(
                                 togglePlayPause()
                             },
                             enabled = isPrepared,
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(if (isLandscapeFullscreen) 46.dp else 52.dp)
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = "เล่น/หยุดชั่วคราว",
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(if (isLandscapeFullscreen) 26.dp else 30.dp)
                             )
                         }
 
@@ -1297,6 +1387,12 @@ fun InAppVideoPlayerOverlay(
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun formatDurationMs(ms: Long): String {
