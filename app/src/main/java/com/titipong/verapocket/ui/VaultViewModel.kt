@@ -202,16 +202,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshNotificationPermission() {
-        val granted = isNotificationPermissionGranted(getApplication())
+        val ctx = getApplication<Application>()
+        val granted = isNotificationPermissionGranted(ctx)
         _uiState.update { it.copy(notificationPermissionGranted = granted) }
+        if (granted) {
+            com.titipong.verapocket.service.VaultGuardService.ensureNotificationVisible(ctx)
+        }
     }
 
     private fun isNotificationPermissionGranted(context: Context): Boolean {
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
+        return com.titipong.verapocket.service.VaultGuardService.isNotificationFullyEnabled(context)
     }
 
     fun clearMessages() {

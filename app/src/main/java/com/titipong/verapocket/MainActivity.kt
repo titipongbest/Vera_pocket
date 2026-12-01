@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.titipong.verapocket.service.VaultGuardService.ensureChannel(this)
         requestNotificationPermissionIfNeeded()
         handleIncomingContainerIntent(intent)
 

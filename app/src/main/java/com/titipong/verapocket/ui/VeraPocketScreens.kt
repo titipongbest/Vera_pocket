@@ -499,12 +499,16 @@ private fun VaultHubScreen(
                                 onCheckedChange = viewModel::setAutoLockOnScreenOff
                             )
                         }
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        run {
+                            val localCtx = androidx.compose.ui.platform.LocalContext.current
                             val notifGranted = state.notificationPermissionGranted
                             val notifPermLauncher = rememberLauncherForActivityResult(
                                 contract = ActivityResultContracts.RequestPermission()
-                            ) { _ ->
+                            ) { granted ->
                                 viewModel.refreshNotificationPermission()
+                                if (!granted || !com.titipong.verapocket.service.VaultGuardService.isNotificationFullyEnabled(localCtx)) {
+                                    openAppNotificationSettings(localCtx)
+                                }
                             }
                             HorizontalDivider(Modifier.padding(vertical = 8.dp))
                             Row(
@@ -518,7 +522,7 @@ private fun VaultHubScreen(
                                         if (notifGranted) {
                                             "พร้อมใช้งาน — ลากแถบแจ้งเตือนลงมากดล็อกได้ทุกเมื่อ"
                                         } else {
-                                            "กรุณาอนุญาตการแจ้งเตือนเพื่อให้ปุ่มล็อกแสดงในแถบสถานะ"
+                                            "กรุณาเปิดสิทธิ์การแจ้งเตือนเพื่อให้ปุ่มล็อกด่วนแสดงบนแถบสถานะ"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (notifGranted) {
@@ -531,7 +535,11 @@ private fun VaultHubScreen(
                                 if (!notifGranted) {
                                     OutlinedButton(
                                         onClick = {
-                                            notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                                notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                            } else {
+                                                openAppNotificationSettings(localCtx)
+                                            }
                                         }
                                     ) {
                                         Text("อนุญาต")
@@ -1659,6 +1667,56 @@ private fun VaultExplorerScreen(
                         )
                         Button(onClick = viewModel::rollbackActiveVolumeJournal) {
                             Text("Rollback")
+                        }
+                    }
+                }
+            }
+
+            if (!state.notificationPermissionGranted) {
+                val localCtx = androidx.compose.ui.platform.LocalContext.current
+                val unlockedNotifLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    viewModel.refreshNotificationPermission()
+                    if (!granted || !com.titipong.verapocket.service.VaultGuardService.isNotificationFullyEnabled(localCtx)) {
+                        openAppNotificationSettings(localCtx)
+                    }
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "ยังไม่เปิดสิทธิ์แจ้งเตือน — ปุ่มล็อกด่วนบนแถบสถานะจึงยังไม่แสดง",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                    unlockedNotifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    openAppNotificationSettings(localCtx)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text("เปิดแจ้งเตือน", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -3465,4 +3523,19 @@ private fun formatDurationShort(durationMs: Long): String {
     } else {
         String.format(Locale.US, "%d:%02d", m, s)
     }
+}
+
+private fun openAppNotificationSettings(context: android.content.Context) {
+    val notifIntent = android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val fallbackIntent = android.content.Intent(
+        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        android.net.Uri.fromParts("package", context.packageName, null)
+    ).apply {
+        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(notifIntent) }
+        .onFailure { runCatching { context.startActivity(fallbackIntent) } }
 }
