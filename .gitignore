@@ -13,3 +13,10 @@
 /emu-artifacts/
 *.jks
 *.keystore
+__pycache__/
+*.py[cod]
+.pytest_cache/
+pc/build/
+pc/dist/
+pc/*.spec
+

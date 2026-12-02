@@ -1,0 +1,90 @@
+name: Build VeraPocket PC (.exe)
+
+on:
+  push:
+    branches: [ pc-python ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: pc/requirements.txt
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r pc/requirements.txt
+
+      - name: Run Unit Tests (Crypto, WAL, FAT, Timestamps)
+        env:
+          PYTHONPATH: ${{ github.workspace }}\pc
+        run: |
+          pytest -v pc/tests/test_verapocket_pc.py
+
+      - name: Read PC Version
+        id: ver
+        shell: pwsh
+        run: |
+          $content = Get-Content -Raw pc/verapocket_pc/__init__.py
+          if ($content -match 'APP_VERSION\s*=\s*"([^"]+)"') {
+            "name=$($Matches[1])" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            throw "APP_VERSION not found"
+          }
+
+      - name: Generate Windows Icon (.ico)
+        run: python pc/scripts/generate_ico.py
+
+      - name: Build Standalone Windows EXE (PyInstaller)
+        working-directory: pc
+        run: |
+          pyinstaller --onefile --windowed --clean --noconfirm `
+            --name "VeraPocket-PC-v${{ steps.ver.outputs.name }}" `
+            --icon "assets/verapocket.ico" `
+            --collect-all pypdfium2 `
+            --hidden-import argon2 `
+            --hidden-import _cffi_backend `
+            main.py
+
+      - name: Verify Built EXE
+        shell: pwsh
+        run: |
+          $exe = "pc/dist/VeraPocket-PC-v${{ steps.ver.outputs.name }}.exe"
+          if (-not (Test-Path $exe)) { throw "EXE not found at $exe" }
+          Get-Item $exe | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VeraPocket-PC-Windows-EXE
+          path: pc/dist/VeraPocket-PC-v*.exe
+          retention-days: 30
+
+      - name: Publish GitHub Release (PC Edition)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: pc-v${{ steps.ver.outputs.name }}
+          name: VeraPocket PC v${{ steps.ver.outputs.name }} (Windows .exe)
+          target_commitish: ${{ github.sha }}
+          files: pc/dist/VeraPocket-PC-v${{ steps.ver.outputs.name }}.exe
+          make_latest: false
+          body: |
+            Download **VeraPocket-PC-v${{ steps.ver.outputs.name }}.exe** below to run directly on Windows 10/11 *(no installation required, 100% offline, zero plaintext temp files)*.
+
+            ### Highlights (`pc-v${{ steps.ver.outputs.name }}`)
+            - **Full VeraCrypt Compatibility (100% compatible with VeraPocket Android & Desktop VeraCrypt):** All 8 single & cascade XTS ciphers (`AES-256`, `Serpent-256`, `Twofish-256`, cascades), all 5 KDFs (`SHA-512`, `SHA-256`, `BLAKE2s-256`, `Whirlpool`, `Argon2id`) with parallel auto-detection, PIM, Multi-Keyfiles, Hidden Volume unlock & protection, Embedded Backup Header recovery, Header Repair, and `.vcbak` backup/restore
+            - **Anti-Corruption Engine:** Read-Only Shield default, Atomic Pre-Image Rollback Journal (`.vpjournal` WAL), and full FAT12/16/32 + exFAT read/write drivers
+            - **Desktop Split-Pane Explorer:** Folder tree sidebar, media filter panel, List Table (with full Created + Modified dates never truncated) & Thumbnail Grid views, **Drag-and-Drop** `.hc/.vc` to unlock or files/folders to import, preserved original file dates on import & export, O(1) atomic rename (`F2`), move, mandatory delete confirmation (`Del`), rich File Details + streaming SHA-256 (`Alt+Enter`), and **System Tray 1-click Lock (`Ctrl+L`)**
+            - **Zero-Temp-File In-App Viewers (100% RAM-Only):** Photo Viewer, QtMultimedia Video Player (seekable RAM stream + Fullscreen `F`), PDFium PDF Viewer (uniform-scale tall-page tiling + `1px` hairline divider), and UTF-8 Text/Note Editor
+            - **By NorthXbar**
