@@ -237,12 +237,12 @@ class VeraPocketMainWindow(QMainWindow):
 
         title_col = QVBoxLayout()
         h1 = QLabel(f"{APP_NAME}")
-        h1.setStyleSheet("font-size: 24px; font-weight: 800; color: #ECFDF5;")
+        h1.setStyleSheet("font-size: 24px; font-weight: 800; color: #065F46;")
         sub = QLabel(
             "ตู้เซฟเข้ารหัส VeraCrypt ระดับเดสก์ท็อป • 100% ออฟไลน์ • ไม่สร้างไฟล์ชั่วคราวลงดิสก์ (Zero Temp File)\n"
             "รองรับ AES / Serpent / Twofish / Cascade, FAT12/16/32 & exFAT, WAL กันไฟล์พัง, ลากไฟล์ .hc มาวางเพื่อเปิดได้ทันที"
         )
-        sub.setStyleSheet("color: #9FB1C5; font-size: 12.5px;")
+        sub.setStyleSheet("color: #475569; font-size: 12.5px;")
         sub.setWordWrap(True)
         title_col.addWidget(h1)
         title_col.addWidget(sub)
@@ -273,7 +273,7 @@ class VeraPocketMainWindow(QMainWindow):
         rec_lay = QVBoxLayout(rec_card)
         rec_lay.setContentsMargins(16, 14, 16, 14)
         rec_hdr = QLabel("🕒 คอนเทนเนอร์ที่เปิดล่าสุด (ดับเบิลคลิกเพื่อเปิด หรือ ลากไฟล์ .hc มาวาง)")
-        rec_hdr.setStyleSheet("font-weight: 700; font-size: 14px; color: #E6EDF3;")
+        rec_hdr.setStyleSheet("font-weight: 700; font-size: 14px; color: #111827;")
         rec_lay.addWidget(rec_hdr)
 
         self.recent_list = QListWidget()
@@ -289,7 +289,7 @@ class VeraPocketMainWindow(QMainWindow):
         sec_lay.setContentsMargins(18, 16, 18, 16)
         sec_lay.setSpacing(12)
         sec_hdr = QLabel("🛡️ ตั้งค่าความปลอดภัยเดสก์ท็อป")
-        sec_hdr.setStyleSheet("font-weight: 700; font-size: 14px; color: #34D399;")
+        sec_hdr.setStyleSheet("font-weight: 700; font-size: 14px; color: #059669;")
         sec_lay.addWidget(sec_hdr)
 
         idle_row = QHBoxLayout()
@@ -317,14 +317,14 @@ class VeraPocketMainWindow(QMainWindow):
             "• <b>ถามยืนยันก่อนลบเสมอ</b> ป้องกันกดพลาด<br>"
             "• <b>คีย์ลัด:</b> Ctrl+L (ล็อก), F2 (เปลี่ยนชื่อ), Alt+Enter (ข้อมูลไฟล์)"
         )
-        info_bullets.setStyleSheet("color: #9FB1C5; font-size: 12px; line-height: 1.5;")
+        info_bullets.setStyleSheet("color: #475569; font-size: 12px; line-height: 1.5;")
         info_bullets.setWordWrap(True)
         sec_lay.addWidget(info_bullets)
         sec_lay.addStretch(1)
 
         credit = QLabel(f"{APP_NAME} v{APP_VERSION} • {APP_CREDIT}")
         credit.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        credit.setStyleSheet("color: #34D399; font-weight: 700; font-size: 12px;")
+        credit.setStyleSheet("color: #059669; font-weight: 700; font-size: 12px;")
         sec_lay.addWidget(credit)
 
         mid.addWidget(sec_card, 2)
@@ -432,7 +432,7 @@ class VeraPocketMainWindow(QMainWindow):
         self.up_btn.clicked.connect(self._navigate_up)
 
         self.vault_title_lbl = QLabel("Vault")
-        self.vault_title_lbl.setStyleSheet("font-weight: 700; font-size: 14px; color: #ECFDF5; padding: 0 6px;")
+        self.vault_title_lbl.setStyleSheet("font-weight: 700; font-size: 14px; color: #065F46; padding: 0 6px;")
 
         self.shield_btn = QPushButton("🛡️ Read-Only")
         self.shield_btn.setObjectName("ShieldReadOnly")
@@ -471,7 +471,7 @@ class VeraPocketMainWindow(QMainWindow):
 
         self.breadcrumb_frame = QFrame()
         self.breadcrumb_frame.setStyleSheet(
-            "background-color: #151B23; border: 1px solid #232D3B; border-radius: 7px;"
+            "background-color: #FFFFFF; border: 1px solid #DCE3EC; border-radius: 7px;"
         )
         self.breadcrumb_lay = QHBoxLayout(self.breadcrumb_frame)
         self.breadcrumb_lay.setContentsMargins(8, 3, 8, 3)
@@ -536,7 +536,7 @@ class VeraPocketMainWindow(QMainWindow):
         vc_lay.setContentsMargins(10, 8, 10, 8)
         vc_lay.setSpacing(4)
         self.vol_meta_lbl = QLabel("")
-        self.vol_meta_lbl.setStyleSheet("font-size: 11.5px; color: #9FB1C5;")
+        self.vol_meta_lbl.setStyleSheet("font-size: 11.5px; color: #475569;")
         self.vol_meta_lbl.setWordWrap(True)
         self.vol_space_bar = QProgressBar()
         vc_lay.addWidget(self.vol_meta_lbl)
@@ -599,7 +599,7 @@ class VeraPocketMainWindow(QMainWindow):
         bb = QHBoxLayout(self.batch_bar)
         bb.setContentsMargins(12, 6, 12, 6)
         self.batch_lbl = QLabel("เลือก 0 รายการ")
-        self.batch_lbl.setStyleSheet("font-weight: 700; color: #34D399;")
+        self.batch_lbl.setStyleSheet("font-weight: 700; color: #059669;")
         bb.addWidget(self.batch_lbl, 1)
 
         self.batch_export_btn = QPushButton("📤 ส่งออกที่เลือก...")
@@ -818,8 +818,8 @@ class VeraPocketMainWindow(QMainWindow):
             b = QPushButton(text)
             b.setFlat(True)
             b.setStyleSheet(
-                "QPushButton { background: transparent; border: none; padding: 2px 5px; color: #34D399; font-weight: 700; }"
-                "QPushButton:hover { background: #1E2733; border-radius: 4px; }"
+                "QPushButton { background: transparent; border: none; padding: 2px 5px; color: #059669; font-weight: 700; }"
+                "QPushButton:hover { background: #E2E8F0; border-radius: 4px; }"
             )
             b.clicked.connect(lambda: self._navigate_to(target))
             return b
@@ -830,7 +830,7 @@ class VeraPocketMainWindow(QMainWindow):
         for seg in segs:
             running += f"/{seg}"
             sep = QLabel("›")
-            sep.setStyleSheet("color: #6B7E91; padding: 0 2px;")
+            sep.setStyleSheet("color: #94A3B8; padding: 0 2px;")
             self.breadcrumb_lay.addWidget(sep)
             self.breadcrumb_lay.addWidget(make_crumb(seg, running))
         self.breadcrumb_lay.addStretch(1)

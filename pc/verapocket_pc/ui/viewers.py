@@ -73,14 +73,14 @@ class InAppPhotoViewerDialog(QDialog):
 
         # Top toolbar
         top = QFrame()
-        top.setStyleSheet("background-color: #151B23; border-bottom: 1px solid #26303D;")
+        top.setStyleSheet("background-color: #FFFFFF; border-bottom: 1px solid #DCE3EC;")
         top_lay = QHBoxLayout(top)
         top_lay.setContentsMargins(12, 8, 12, 8)
 
         self.title_lbl = QLabel()
-        self.title_lbl.setStyleSheet("font-weight: 700; font-size: 14px; color: #E6EDF3;")
+        self.title_lbl.setStyleSheet("font-weight: 700; font-size: 14px; color: #111827;")
         self.counter_lbl = QLabel()
-        self.counter_lbl.setStyleSheet("color: #34D399; font-size: 12px;")
+        self.counter_lbl.setStyleSheet("color: #059669; font-size: 12px;")
 
         top_lay.addWidget(self.title_lbl, 1)
         top_lay.addWidget(self.counter_lbl)
@@ -121,7 +121,7 @@ class InAppPhotoViewerDialog(QDialog):
         self.scroll = QScrollArea()
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll.setWidgetResizable(False)
-        self.scroll.setStyleSheet("background-color: #090C10; border: none;")
+        self.scroll.setStyleSheet("background-color: #E9EEF5; border: none;")
         self.img_label = QLabel()
         self.img_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll.setWidget(self.img_label)
@@ -304,13 +304,13 @@ class InAppVideoPlayerDialog(QDialog):
 
         # Top header
         self.top_bar = QFrame()
-        self.top_bar.setStyleSheet("background-color: #151B23; border-bottom: 1px solid #26303D;")
+        self.top_bar.setStyleSheet("background-color: #FFFFFF; border-bottom: 1px solid #DCE3EC;")
         top_lay = QHBoxLayout(self.top_bar)
         top_lay.setContentsMargins(12, 8, 12, 8)
         self.title_lbl = QLabel()
         self.title_lbl.setStyleSheet("font-weight: 700; font-size: 14px;")
         self.hint_lbl = QLabel("Space: เล่น/หยุด • ←/→: ±5 วิ • F: เต็มจอ • M: ปิดเสียง")
-        self.hint_lbl.setStyleSheet("color: #34D399; font-size: 11px;")
+        self.hint_lbl.setStyleSheet("color: #059669; font-size: 11px;")
         export_btn = QPushButton("ส่งออก")
         export_btn.clicked.connect(lambda: self._on_export(self._siblings[self._index]))
         close_btn = QPushButton("ปิด")
@@ -328,7 +328,7 @@ class InAppVideoPlayerDialog(QDialog):
 
         # Bottom controls
         self.ctrl_bar = QFrame()
-        self.ctrl_bar.setStyleSheet("background-color: #151B23; border-top: 1px solid #26303D;")
+        self.ctrl_bar.setStyleSheet("background-color: #FFFFFF; border-top: 1px solid #DCE3EC;")
         ctrl_lay = QVBoxLayout(self.ctrl_bar)
         ctrl_lay.setContentsMargins(14, 8, 14, 10)
         ctrl_lay.setSpacing(6)
@@ -342,7 +342,7 @@ class InAppVideoPlayerDialog(QDialog):
 
         row = QHBoxLayout()
         self.time_lbl = QLabel("00:00 / 00:00")
-        self.time_lbl.setStyleSheet("color: #9FB1C5; font-family: Consolas, monospace;")
+        self.time_lbl.setStyleSheet("color: #475569; font-family: Consolas, monospace;")
         row.addWidget(self.time_lbl)
 
         row.addStretch(1)
@@ -437,7 +437,7 @@ class InAppVideoPlayerDialog(QDialog):
 
     def _on_player_error(self, _err, err_str: str) -> None:
         self.hint_lbl.setText(f"⚠️ {err_str or 'Codec ไม่รองรับ — ลองส่งออกเพื่อเปิดภายนอก'}")
-        self.hint_lbl.setStyleSheet("color: #F87171; font-size: 11px;")
+        self.hint_lbl.setStyleSheet("color: #DC2626; font-size: 11px;")
 
     def _toggle_play(self) -> None:
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -534,7 +534,7 @@ class InAppPdfViewerDialog(QDialog):
         root.setSpacing(0)
 
         top = QFrame()
-        top.setStyleSheet("background-color: #151B23; border-bottom: 1px solid #26303D;")
+        top.setStyleSheet("background-color: #FFFFFF; border-bottom: 1px solid #DCE3EC;")
         top_lay = QHBoxLayout(top)
         top_lay.setContentsMargins(12, 8, 12, 8)
 
@@ -546,7 +546,7 @@ class InAppPdfViewerDialog(QDialog):
         self.page_spin.setMinimum(1)
         self.page_spin.valueChanged.connect(self._jump_to_page)
         self.page_total_lbl = QLabel("/ 0")
-        self.page_total_lbl.setStyleSheet("color: #34D399; font-weight: 600;")
+        self.page_total_lbl.setStyleSheet("color: #059669; font-weight: 600;")
 
         zoom_out = QPushButton("−")
         zoom_out.setFixedWidth(34)
@@ -575,10 +575,10 @@ class InAppPdfViewerDialog(QDialog):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        self.scroll.setStyleSheet("background-color: #14171A; border: none;")
+        self.scroll.setStyleSheet("background-color: #E5EAF0; border: none;")
 
         self.pages_container = QWidget()
-        self.pages_container.setStyleSheet("background-color: #14171A;")
+        self.pages_container.setStyleSheet("background-color: #E5EAF0;")
         self.pages_layout = QVBoxLayout(self.pages_container)
         self.pages_layout.setContentsMargins(0, 8, 0, 16)
         self.pages_layout.setSpacing(0)
@@ -598,7 +598,7 @@ class InAppPdfViewerDialog(QDialog):
             self._render_all_pages()
         except Exception as e:
             err = QLabel(f"❌ ไม่สามารถเปิดไฟล์ PDF ได้: {e}")
-            err.setStyleSheet("color: #F87171; padding: 24px;")
+            err.setStyleSheet("color: #DC2626; padding: 24px;")
             self.pages_layout.addWidget(err)
 
     def _clear_pages(self) -> None:
@@ -651,7 +651,7 @@ class InAppPdfViewerDialog(QDialog):
             if idx < total_pages - 1:
                 sep = QFrame()
                 sep.setFixedHeight(1)
-                sep.setStyleSheet("background-color: #2B3137;")
+                sep.setStyleSheet("background-color: #CBD5E1;")
                 p_lay.addWidget(sep)
 
             self._page_widgets.append(page_holder)
@@ -703,7 +703,7 @@ class InAppTextViewerDialog(QDialog):
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
         lbl = QLabel(f"📝 {entry.path}" + (" (Read-Only)" if not can_modify else ""))
-        lbl.setStyleSheet("font-weight: 700; color: #34D399;")
+        lbl.setStyleSheet("font-weight: 700; color: #059669;")
         top.addWidget(lbl, 1)
 
         export_btn = QPushButton("ส่งออก")

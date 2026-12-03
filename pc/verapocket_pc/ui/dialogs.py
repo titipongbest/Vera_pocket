@@ -149,11 +149,11 @@ class UnlockContainerDialog(QDialog):
         layout.setSpacing(10)
 
         title = QLabel(f"🔐 {Path(container_path).name}")
-        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #34D399;")
+        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #059669;")
         layout.addWidget(title)
 
         path_lbl = QLabel(container_path)
-        path_lbl.setStyleSheet("color: #8B9EB0; font-size: 11px;")
+        path_lbl.setStyleSheet("color: #64748B; font-size: 11px;")
         path_lbl.setWordWrap(True)
         layout.addWidget(path_lbl)
 
@@ -193,7 +193,7 @@ class UnlockContainerDialog(QDialog):
         # Keyfiles
         kf_row = QHBoxLayout()
         self.kf_label = QLabel("ไม่ได้เลือก Keyfile")
-        self.kf_label.setStyleSheet("color: #8B9EB0;")
+        self.kf_label.setStyleSheet("color: #64748B;")
         kf_add = QPushButton("เลือก Keyfile...")
         kf_add.clicked.connect(self._pick_keyfiles)
         kf_clear = QPushButton("ล้าง")
@@ -279,24 +279,24 @@ class UnlockContainerDialog(QDialog):
                     self._keyfiles.append(p)
             names = ", ".join(Path(p).name for p in self._keyfiles)
             self.kf_label.setText(f"{len(self._keyfiles)} ไฟล์: {names}")
-            self.kf_label.setStyleSheet("color: #34D399;")
+            self.kf_label.setStyleSheet("color: #059669;")
 
     def _clear_keyfiles(self) -> None:
         self._keyfiles.clear()
         self.kf_label.setText("ไม่ได้เลือก Keyfile")
-        self.kf_label.setStyleSheet("color: #8B9EB0;")
+        self.kf_label.setStyleSheet("color: #64748B;")
 
     def _start_unlock(self) -> None:
         pw = self.pw_edit.text()
         if not pw and not self._keyfiles:
             self.status_lbl.setText("⚠️ กรุณากรอกรหัสผ่าน หรือเลือกอย่างน้อย 1 Keyfile")
-            self.status_lbl.setStyleSheet("color: #FBBF24;")
+            self.status_lbl.setStyleSheet("color: #B45309;")
             return
 
         self.unlock_btn.setEnabled(False)
         self.progress.setVisible(True)
         self.status_lbl.setText("กำลังถอดรหัส Header (PBKDF2 / Argon2id) โปรดรอสักครู่...")
-        self.status_lbl.setStyleSheet("color: #34D399;")
+        self.status_lbl.setStyleSheet("color: #059669;")
 
         protect_pw = self.hidden_pw_edit.text() if self.protect_hidden_chk.isChecked() else None
         self._worker = _UnlockWorker(
@@ -326,7 +326,7 @@ class UnlockContainerDialog(QDialog):
         self.progress.setVisible(False)
         self.unlock_btn.setEnabled(True)
         self.status_lbl.setText(f"❌ {msg}")
-        self.status_lbl.setStyleSheet("color: #F87171;")
+        self.status_lbl.setStyleSheet("color: #DC2626;")
 
     def _on_cancel(self) -> None:
         if self._worker is not None and self._worker.isRunning():
@@ -395,7 +395,7 @@ class CreateContainerDialog(QDialog):
         layout.setSpacing(10)
 
         title = QLabel("🛡️ สร้างคอนเทนเนอร์เข้ารหัส VeraCrypt ใหม่")
-        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #34D399;")
+        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #059669;")
         layout.addWidget(title)
 
         form = QFormLayout()
@@ -468,7 +468,7 @@ class CreateContainerDialog(QDialog):
 
         kf_row = QHBoxLayout()
         self.kf_label = QLabel("ไม่ได้เลือก Keyfile (ไม่บังคับ)")
-        self.kf_label.setStyleSheet("color: #8B9EB0;")
+        self.kf_label.setStyleSheet("color: #64748B;")
         kf_add = QPushButton("เพิ่ม Keyfile...")
         kf_add.clicked.connect(self._pick_keyfiles)
         kf_row.addWidget(self.kf_label, 1)
@@ -532,7 +532,7 @@ class CreateContainerDialog(QDialog):
         if paths:
             self._keyfiles = list(paths)
             self.kf_label.setText(f"{len(paths)} ไฟล์: " + ", ".join(Path(p).name for p in paths))
-            self.kf_label.setStyleSheet("color: #34D399;")
+            self.kf_label.setStyleSheet("color: #059669;")
 
     def _start_create(self) -> None:
         dest = self.dest_edit.text().strip()
@@ -544,11 +544,11 @@ class CreateContainerDialog(QDialog):
         pw = self.pw_edit.text()
         if pw != self.pw2_edit.text():
             self.status_lbl.setText("⚠️ รหัสผ่านทั้งสองช่องไม่ตรงกัน")
-            self.status_lbl.setStyleSheet("color: #FBBF24;")
+            self.status_lbl.setStyleSheet("color: #B45309;")
             return
         if not pw and not self._keyfiles:
             self.status_lbl.setText("⚠️ กรุณาตั้งรหัสผ่าน หรือเลือกอย่างน้อย 1 Keyfile")
-            self.status_lbl.setStyleSheet("color: #FBBF24;")
+            self.status_lbl.setStyleSheet("color: #B45309;")
             return
 
         val = self.custom_size_spin.value()
@@ -562,7 +562,7 @@ class CreateContainerDialog(QDialog):
         hash_alg: VeraCryptHash = self.hash_combo.currentData()
         if hash_alg.is_argon2 and cipher.xts_total_key_bytes > 64:
             self.status_lbl.setText("⚠️ Argon2id รองรับเฉพาะอัลกอริทึมเดี่ยว (AES-256 / Serpent-256 / Twofish-256)")
-            self.status_lbl.setStyleSheet("color: #FBBF24;")
+            self.status_lbl.setStyleSheet("color: #B45309;")
             return
 
         self.create_btn.setEnabled(False)
@@ -570,7 +570,7 @@ class CreateContainerDialog(QDialog):
         self.progress.setVisible(True)
         self.progress.setValue(2)
         self.status_lbl.setText("กำลังเข้ารหัส Header และฟอร์แมตพื้นที่โวลุ่มด้วย XTS...")
-        self.status_lbl.setStyleSheet("color: #34D399;")
+        self.status_lbl.setStyleSheet("color: #059669;")
 
         self._worker = _CreateWorker(
             dest_path=dest,
@@ -596,7 +596,7 @@ class CreateContainerDialog(QDialog):
         self.create_btn.setEnabled(True)
         self.cancel_btn.setEnabled(True)
         self.status_lbl.setText(f"❌ สร้างคอนเทนเนอร์ไม่สำเร็จ: {msg}")
-        self.status_lbl.setStyleSheet("color: #F87171;")
+        self.status_lbl.setStyleSheet("color: #DC2626;")
 
 
 class RenameEntryDialog(QDialog):
@@ -614,7 +614,7 @@ class RenameEntryDialog(QDialog):
         layout.addWidget(self.name_edit)
 
         self.warn_lbl = QLabel("")
-        self.warn_lbl.setStyleSheet("color: #FBBF24; font-size: 12px;")
+        self.warn_lbl.setStyleSheet("color: #B45309; font-size: 12px;")
         self.warn_lbl.setWordWrap(True)
         layout.addWidget(self.warn_lbl)
 

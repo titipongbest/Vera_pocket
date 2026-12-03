@@ -10,9 +10,9 @@ def generate_verapocket_ico(out_path: Path) -> None:
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
-    # Dark circular badge with emerald ring
+    # Soft mint circular badge with emerald ring
     m = 24
-    d.ellipse([m, m, size - m, size - m], fill=(15, 29, 25, 255), outline=(16, 185, 129, 255), width=20)
+    d.ellipse([m, m, size - m, size - m], fill=(236, 253, 245, 255), outline=(16, 185, 129, 255), width=20)
 
     # Shield polygon
     shield_pts = [
@@ -27,16 +27,16 @@ def generate_verapocket_ico(out_path: Path) -> None:
         (110, 268),
         (110, 144),
     ]
-    d.polygon(shield_pts, fill=(52, 211, 153, 255))
+    d.polygon(shield_pts, fill=(5, 150, 105, 255))
 
-    # Inner dark padlock body
-    d.rounded_rectangle([188, 252, 324, 362], radius=18, fill=(10, 22, 18, 255))
+    # Inner white padlock body
+    d.rounded_rectangle([188, 252, 324, 362], radius=18, fill=(255, 255, 255, 255))
 
     # Shackle arc
-    d.arc([208, 176, 304, 286], start=180, end=360, fill=(10, 22, 18, 255), width=26)
+    d.arc([208, 176, 304, 286], start=180, end=360, fill=(255, 255, 255, 255), width=26)
 
     # Keyhole dot
-    d.ellipse([238, 290, 274, 326], fill=(52, 211, 153, 255))
+    d.ellipse([238, 290, 274, 326], fill=(5, 150, 105, 255))
 
     img.save(
         out_path,
