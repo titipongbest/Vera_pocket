@@ -69,7 +69,7 @@ from .dialogs import (
     UnlockContainerDialog,
     VolumeHealthDialog,
 )
-from .theme import build_app_icon, build_shield_pixmap
+from .theme import apply_soft_shadow, build_app_icon, build_shield_pixmap
 from .viewers import (
     InAppPdfViewerDialog,
     InAppPhotoViewerDialog,
@@ -220,43 +220,46 @@ class VeraPocketMainWindow(QMainWindow):
     # ==========================================================================
     def _build_home_page(self) -> QWidget:
         page = QWidget()
+        page.setObjectName("PageBg")
         outer = QVBoxLayout(page)
         outer.setContentsMargins(36, 28, 36, 24)
-        outer.setSpacing(18)
+        outer.setSpacing(20)
 
         # Hero Card
         hero = QFrame()
-        hero.setObjectName("Card")
+        hero.setObjectName("HeroCard")
+        apply_soft_shadow(hero, blur=24, y_offset=4, alpha=18)
         hero_lay = QHBoxLayout(hero)
-        hero_lay.setContentsMargins(24, 20, 24, 20)
-        hero_lay.setSpacing(18)
+        hero_lay.setContentsMargins(28, 24, 28, 24)
+        hero_lay.setSpacing(20)
 
         icon_lbl = QLabel()
         icon_lbl.setPixmap(build_shield_pixmap(76))
         hero_lay.addWidget(icon_lbl)
 
         title_col = QVBoxLayout()
+        title_col.setSpacing(6)
         h1 = QLabel(f"{APP_NAME}")
-        h1.setStyleSheet("font-size: 24px; font-weight: 800; color: #065F46;")
+        h1.setStyleSheet("font-size: 26px; font-weight: 800; color: #064E3B;")
         sub = QLabel(
             "ตู้เซฟเข้ารหัส VeraCrypt ระดับเดสก์ท็อป • 100% ออฟไลน์ • ไม่สร้างไฟล์ชั่วคราวลงดิสก์ (Zero Temp File)\n"
             "รองรับ AES / Serpent / Twofish / Cascade, FAT12/16/32 & exFAT, WAL กันไฟล์พัง, ลากไฟล์ .hc มาวางเพื่อเปิดได้ทันที"
         )
-        sub.setStyleSheet("color: #475569; font-size: 12.5px;")
+        sub.setStyleSheet("color: #475569; font-size: 13px;")
         sub.setWordWrap(True)
         title_col.addWidget(h1)
         title_col.addWidget(sub)
         hero_lay.addLayout(title_col, 1)
 
         action_col = QVBoxLayout()
-        action_col.setSpacing(8)
+        action_col.setSpacing(10)
         open_btn = QPushButton("📂  เปิด VeraCrypt")
         open_btn.setObjectName("PrimaryBtn")
-        open_btn.setMinimumSize(190, 44)
+        open_btn.setMinimumSize(200, 44)
         open_btn.clicked.connect(self._browse_and_open_container)
 
         create_btn = QPushButton("➕  สร้างคอนเทนเนอร์ใหม่")
-        create_btn.setMinimumSize(190, 40)
+        create_btn.setMinimumSize(200, 40)
         create_btn.clicked.connect(self._open_create_dialog)
 
         action_col.addWidget(open_btn)
@@ -266,17 +269,23 @@ class VeraPocketMainWindow(QMainWindow):
 
         # Middle split: Recent containers (left) + Security settings (right)
         mid = QHBoxLayout()
-        mid.setSpacing(18)
+        mid.setSpacing(20)
 
         rec_card = QFrame()
         rec_card.setObjectName("Card")
+        apply_soft_shadow(rec_card, blur=18, y_offset=3, alpha=14)
         rec_lay = QVBoxLayout(rec_card)
-        rec_lay.setContentsMargins(16, 14, 16, 14)
-        rec_hdr = QLabel("🕒 คอนเทนเนอร์ที่เปิดล่าสุด (ดับเบิลคลิกเพื่อเปิด หรือ ลากไฟล์ .hc มาวาง)")
-        rec_hdr.setStyleSheet("font-weight: 700; font-size: 14px; color: #111827;")
+        rec_lay.setContentsMargins(20, 18, 20, 18)
+        rec_lay.setSpacing(10)
+        rec_hdr = QLabel("🕒 คอนเทนเนอร์ที่เปิดล่าสุด")
+        rec_hdr.setStyleSheet("font-weight: 700; font-size: 15px; color: #0F172A;")
+        rec_sub = QLabel("ดับเบิลคลิกเพื่อเปิด หรือลากไฟล์ .hc / .vc มาวางลงบนหน้าต่างนี้ได้ทันที")
+        rec_sub.setStyleSheet("font-size: 12px; color: #64748B;")
         rec_lay.addWidget(rec_hdr)
+        rec_lay.addWidget(rec_sub)
 
         self.recent_list = QListWidget()
+        self.recent_list.setSpacing(3)
         self.recent_list.itemDoubleClicked.connect(self._on_recent_double_click)
         self.recent_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.recent_list.customContextMenuRequested.connect(self._on_recent_context_menu)
@@ -285,11 +294,12 @@ class VeraPocketMainWindow(QMainWindow):
 
         sec_card = QFrame()
         sec_card.setObjectName("Card")
+        apply_soft_shadow(sec_card, blur=18, y_offset=3, alpha=14)
         sec_lay = QVBoxLayout(sec_card)
-        sec_lay.setContentsMargins(18, 16, 18, 16)
+        sec_lay.setContentsMargins(20, 18, 20, 18)
         sec_lay.setSpacing(12)
         sec_hdr = QLabel("🛡️ ตั้งค่าความปลอดภัยเดสก์ท็อป")
-        sec_hdr.setStyleSheet("font-weight: 700; font-size: 14px; color: #059669;")
+        sec_hdr.setStyleSheet("font-weight: 700; font-size: 15px; color: #047857;")
         sec_lay.addWidget(sec_hdr)
 
         idle_row = QHBoxLayout()
@@ -309,6 +319,11 @@ class VeraPocketMainWindow(QMainWindow):
         self.lock_min_chk.toggled.connect(lambda v: setattr(self.config, "lock_on_minimize", v))
         sec_lay.addWidget(self.lock_min_chk)
 
+        div = QFrame()
+        div.setFrameShape(QFrame.Shape.HLine)
+        div.setStyleSheet("background-color: #E2E8F0; max-height: 1px; border: none;")
+        sec_lay.addWidget(div)
+
         info_bullets = QLabel(
             "• <b>Read-Only Shield</b> เปิดเป็นค่าเริ่มต้นทุกครั้งที่ Mount<br>"
             "• <b>Write-Ahead Journal (WAL)</b> กันไฟล์พังเมื่อไฟดับ/ดิสก์หลุด<br>"
@@ -317,7 +332,7 @@ class VeraPocketMainWindow(QMainWindow):
             "• <b>ถามยืนยันก่อนลบเสมอ</b> ป้องกันกดพลาด<br>"
             "• <b>คีย์ลัด:</b> Ctrl+L (ล็อก), F2 (เปลี่ยนชื่อ), Alt+Enter (ข้อมูลไฟล์)"
         )
-        info_bullets.setStyleSheet("color: #475569; font-size: 12px; line-height: 1.5;")
+        info_bullets.setStyleSheet("color: #475569; font-size: 12px; line-height: 1.6;")
         info_bullets.setWordWrap(True)
         sec_lay.addWidget(info_bullets)
         sec_lay.addStretch(1)
@@ -410,29 +425,33 @@ class VeraPocketMainWindow(QMainWindow):
     # ==========================================================================
     def _build_vault_page(self) -> QWidget:
         page = QWidget()
+        page.setObjectName("PageBg")
         root = QVBoxLayout(page)
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(8)
+        root.setContentsMargins(14, 12, 14, 10)
+        root.setSpacing(10)
 
-        # Row 1: Top Action Toolbar
+        # Row 1: Sleek Unified Top Action Bar
         bar1 = QFrame()
-        bar1.setObjectName("Card")
+        bar1.setObjectName("TopBar")
+        apply_soft_shadow(bar1, blur=12, y_offset=2, alpha=10)
         b1 = QHBoxLayout(bar1)
-        b1.setContentsMargins(10, 7, 10, 7)
-        b1.setSpacing(6)
+        b1.setContentsMargins(12, 7, 12, 7)
+        b1.setSpacing(4)
 
         self.back_btn = QPushButton("◀")
+        self.back_btn.setObjectName("GhostBtn")
         self.back_btn.setFixedWidth(34)
         self.back_btn.setToolTip("ย้อนกลับ")
         self.back_btn.clicked.connect(self._navigate_back)
 
         self.up_btn = QPushButton("▲")
+        self.up_btn.setObjectName("GhostBtn")
         self.up_btn.setFixedWidth(34)
         self.up_btn.setToolTip("ขึ้นโฟลเดอร์แม่ (Backspace)")
         self.up_btn.clicked.connect(self._navigate_up)
 
         self.vault_title_lbl = QLabel("Vault")
-        self.vault_title_lbl.setStyleSheet("font-weight: 700; font-size: 14px; color: #065F46; padding: 0 6px;")
+        self.vault_title_lbl.setStyleSheet("font-weight: 700; font-size: 14px; color: #064E3B; padding: 0 8px;")
 
         self.shield_btn = QPushButton("🛡️ Read-Only")
         self.shield_btn.setObjectName("ShieldReadOnly")
@@ -440,14 +459,20 @@ class VeraPocketMainWindow(QMainWindow):
         self.shield_btn.clicked.connect(self._toggle_shield_mode)
 
         self.import_files_btn = QPushButton("📥 นำเข้าไฟล์")
+        self.import_files_btn.setObjectName("GhostBtn")
         self.import_files_btn.clicked.connect(self._import_files)
-        self.import_dir_btn = QPushButton("📁+ นำเข้าโฟลเดอร์")
+        self.import_dir_btn = QPushButton("📁+ โฟลเดอร์")
+        self.import_dir_btn.setObjectName("GhostBtn")
+        self.import_dir_btn.setToolTip("นำเข้าทั้งโฟลเดอร์")
         self.import_dir_btn.clicked.connect(self._import_folder)
-        self.mkdir_btn = QPushButton("โฟลเดอร์ใหม่")
+        self.mkdir_btn = QPushButton("➕ โฟลเดอร์ใหม่")
+        self.mkdir_btn.setObjectName("GhostBtn")
         self.mkdir_btn.clicked.connect(self._create_new_folder)
-        self.note_btn = QPushButton("โน้ตใหม่")
+        self.note_btn = QPushButton("📝 โน้ตใหม่")
+        self.note_btn.setObjectName("GhostBtn")
         self.note_btn.clicked.connect(self._create_new_note)
         self.health_btn = QPushButton("🩺 สุขภาพ")
+        self.health_btn.setObjectName("GhostBtn")
         self.health_btn.clicked.connect(self._open_health_dialog)
         self.lock_btn = QPushButton("🔒 ล็อก (Ctrl+L)")
         self.lock_btn.setObjectName("DangerBtn")
@@ -457,30 +482,33 @@ class VeraPocketMainWindow(QMainWindow):
         b1.addWidget(self.up_btn)
         b1.addWidget(self.vault_title_lbl, 1)
         b1.addWidget(self.shield_btn)
+        b1.addSpacing(4)
         b1.addWidget(self.import_files_btn)
         b1.addWidget(self.import_dir_btn)
         b1.addWidget(self.mkdir_btn)
         b1.addWidget(self.note_btn)
         b1.addWidget(self.health_btn)
+        b1.addSpacing(4)
         b1.addWidget(self.lock_btn)
         root.addWidget(bar1)
 
-        # Row 2: Slim Breadcrumb + Search + View toggle
+        # Row 2: Slim Breadcrumb + Pill Search + View toggle
         bar2 = QHBoxLayout()
-        bar2.setSpacing(8)
+        bar2.setSpacing(10)
 
         self.breadcrumb_frame = QFrame()
         self.breadcrumb_frame.setStyleSheet(
-            "background-color: #FFFFFF; border: 1px solid #DCE3EC; border-radius: 7px;"
+            "background-color: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px;"
         )
         self.breadcrumb_lay = QHBoxLayout(self.breadcrumb_frame)
-        self.breadcrumb_lay.setContentsMargins(8, 3, 8, 3)
+        self.breadcrumb_lay.setContentsMargins(10, 4, 10, 4)
         self.breadcrumb_lay.setSpacing(2)
         bar2.addWidget(self.breadcrumb_frame, 1)
 
         self.search_edit = QLineEdit()
+        self.search_edit.setObjectName("SearchBox")
         self.search_edit.setPlaceholderText("🔍 ค้นหาไฟล์... (Ctrl+F)")
-        self.search_edit.setFixedWidth(230)
+        self.search_edit.setFixedWidth(240)
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._apply_filters_and_render)
 
@@ -495,24 +523,34 @@ class VeraPocketMainWindow(QMainWindow):
         bar2.addWidget(self.view_toggle_btn)
         root.addLayout(bar2)
 
-        # Split pane: Left Sidebar | Main File Explorer
+        # Split pane: Unified White Sidebar Card | Main File Explorer
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # Left Sidebar
-        sidebar = QWidget()
+        sidebar = QFrame()
+        sidebar.setObjectName("SidebarCard")
         side_lay = QVBoxLayout(sidebar)
-        side_lay.setContentsMargins(0, 0, 4, 0)
+        side_lay.setContentsMargins(12, 12, 12, 12)
         side_lay.setSpacing(8)
 
-        side_lay.addWidget(QLabel("<b>โครงสร้างโฟลเดอร์</b>"))
+        lbl_tree = QLabel("โครงสร้างโฟลเดอร์")
+        lbl_tree.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #64748B; padding-left: 4px;")
+        side_lay.addWidget(lbl_tree)
         self.folder_tree = QTreeWidget()
         self.folder_tree.setHeaderHidden(True)
         self.folder_tree.itemClicked.connect(self._on_tree_clicked)
         side_lay.addWidget(self.folder_tree, 3)
 
-        side_lay.addWidget(QLabel("<b>ตัวกรองประเภทไฟล์</b>"))
+        sep1 = QFrame()
+        sep1.setFrameShape(QFrame.Shape.HLine)
+        sep1.setStyleSheet("background-color: #EDF1F7; max-height: 1px; border: none;")
+        side_lay.addWidget(sep1)
+
+        lbl_flt = QLabel("ประเภทไฟล์")
+        lbl_flt.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #64748B; padding-left: 4px;")
+        side_lay.addWidget(lbl_flt)
         self.filter_list = QListWidget()
-        self.filter_list.setMaximumHeight(175)
+        self.filter_list.setFixedHeight(228)
+        self.filter_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         for cat in MediaCategory:
             icon = {
                 MediaCategory.ALL: "📂",
@@ -529,41 +567,41 @@ class VeraPocketMainWindow(QMainWindow):
         self.filter_list.currentItemChanged.connect(self._on_filter_changed)
         side_lay.addWidget(self.filter_list)
 
-        # Volume Info summary card
-        vol_card = QFrame()
-        vol_card.setObjectName("Card")
-        vc_lay = QVBoxLayout(vol_card)
-        vc_lay.setContentsMargins(10, 8, 10, 8)
-        vc_lay.setSpacing(4)
+        sep2 = QFrame()
+        sep2.setFrameShape(QFrame.Shape.HLine)
+        sep2.setStyleSheet("background-color: #EDF1F7; max-height: 1px; border: none;")
+        side_lay.addWidget(sep2)
+
+        # Clean integrated volume summary footer inside sidebar
         self.vol_meta_lbl = QLabel("")
-        self.vol_meta_lbl.setStyleSheet("font-size: 11.5px; color: #475569;")
+        self.vol_meta_lbl.setStyleSheet("font-size: 11.5px; color: #475569; padding: 2px 4px;")
         self.vol_meta_lbl.setWordWrap(True)
         self.vol_space_bar = QProgressBar()
-        vc_lay.addWidget(self.vol_meta_lbl)
-        vc_lay.addWidget(self.vol_space_bar)
-        side_lay.addWidget(vol_card)
+        side_lay.addWidget(self.vol_meta_lbl)
+        side_lay.addWidget(self.vol_space_bar)
 
         splitter.addWidget(sidebar)
 
         # Right Main Explorer
         right_pane = QWidget()
         r_lay = QVBoxLayout(right_pane)
-        r_lay.setContentsMargins(4, 0, 0, 0)
-        r_lay.setSpacing(6)
+        r_lay.setContentsMargins(0, 0, 0, 0)
+        r_lay.setSpacing(8)
 
         self.view_stack = QStackedWidget()
 
-        # Table View (Full non-truncated dates!)
+        # Table View (Clean gridless rows, full non-truncated dates!)
         self.file_table = QTableWidget(0, 5)
         self.file_table.setHorizontalHeaderLabels(
             ["ชื่อ", "ประเภท", "ขนาด", "วันที่แก้ไขล่าสุด", "วันที่สร้าง"]
         )
+        self.file_table.setShowGrid(False)
         self.file_table.setAlternatingRowColors(True)
         self.file_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.file_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.file_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.file_table.verticalHeader().setVisible(False)
-        self.file_table.verticalHeader().setDefaultSectionSize(32)
+        self.file_table.verticalHeader().setDefaultSectionSize(38)
         hdr = self.file_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -578,6 +616,7 @@ class VeraPocketMainWindow(QMainWindow):
 
         # Thumbnail Grid View
         self.file_grid = QListWidget()
+        self.file_grid.setObjectName("CardList")
         self.file_grid.setViewMode(QListWidget.ViewMode.IconMode)
         self.file_grid.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.file_grid.setMovement(QListWidget.Movement.Static)
@@ -595,11 +634,12 @@ class VeraPocketMainWindow(QMainWindow):
 
         # Batch Selection Action Bar
         self.batch_bar = QFrame()
-        self.batch_bar.setObjectName("Card")
+        self.batch_bar.setObjectName("BatchBar")
         bb = QHBoxLayout(self.batch_bar)
-        bb.setContentsMargins(12, 6, 12, 6)
+        bb.setContentsMargins(14, 7, 14, 7)
+        bb.setSpacing(8)
         self.batch_lbl = QLabel("เลือก 0 รายการ")
-        self.batch_lbl.setStyleSheet("font-weight: 700; color: #059669;")
+        self.batch_lbl.setStyleSheet("font-weight: 700; color: #065F46;")
         bb.addWidget(self.batch_lbl, 1)
 
         self.batch_export_btn = QPushButton("📤 ส่งออกที่เลือก...")
@@ -627,7 +667,7 @@ class VeraPocketMainWindow(QMainWindow):
         r_lay.addWidget(self.batch_bar)
 
         splitter.addWidget(right_pane)
-        splitter.setSizes([250, 960])
+        splitter.setSizes([260, 950])
         root.addWidget(splitter, 1)
 
         return page
