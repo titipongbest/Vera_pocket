@@ -24,7 +24,6 @@ data class ActiveVaultSession(
 data class RecentContainerItem(
     val uriString: String,
     val displayName: String,
-    val lastOpenedEpochMs: Long,
     val pendingJournal: PendingJournalInfo? = null
 )
 
@@ -107,23 +106,29 @@ object VaultSessionManager {
         return runCatching {
             val arr = JSONArray(raw)
             val list = ArrayList<RecentContainerItem>(arr.length())
+            var hadLegacyTimestamp = false
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val uriStr = obj.optString("uri")
                 if (uriStr.isBlank()) continue
+                if (obj.has("lastOpened")) {
+                    hadLegacyTimestamp = true
+                }
                 val name = obj.optString("name", "vault.hc")
-                val ts = obj.optLong("lastOpened", 0L)
                 val pending = WriteAheadJournal.inspectPendingJournal(journalDir, uriStr)
-                list.add(RecentContainerItem(uriStr, name, ts, pending))
+                list.add(RecentContainerItem(uriStr, name, pending))
             }
-            list.sortedByDescending { it.lastOpenedEpochMs }
+            if (hadLegacyTimestamp) {
+                saveRecentList(context, list)
+            }
+            list
         }.getOrDefault(emptyList())
     }
 
     fun addOrUpdateRecentContainer(context: Context, uriString: String, displayName: String) {
         val existing = loadRecentContainers(context).filterNot { it.uriString == uriString }
         val updated = listOf(
-            RecentContainerItem(uriString, displayName, System.currentTimeMillis())
+            RecentContainerItem(uriString, displayName)
         ) + existing.take(14)
         saveRecentList(context, updated)
     }
@@ -140,7 +145,6 @@ object VaultSessionManager {
                 JSONObject().apply {
                     put("uri", item.uriString)
                     put("name", item.displayName)
-                    put("lastOpened", item.lastOpenedEpochMs)
                 }
             )
         }

@@ -643,11 +643,6 @@ private fun RecentContainerCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = "เปิดล่าสุด: ${formatTimestamp(item.lastOpenedEpochMs)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
                 IconButton(onClick = onRemove) {
                     Icon(Icons.Default.Close, contentDescription = "ลบจากรายการล่าสุด")
