@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,7 +13,6 @@ from ..guard.journal import PendingJournalInfo, WriteAheadJournal
 class RecentContainerItem:
     file_path: str
     display_name: str
-    last_opened_epoch_ms: int
     pending_journal: PendingJournalInfo | None = None
 
 
@@ -40,7 +38,18 @@ class AppConfig:
         if not self._config_file.exists():
             return {"recents": [], "auto_lock_idle_minutes": 15, "minimize_to_tray_lock": False}
         try:
-            return json.loads(self._config_file.read_text(encoding="utf-8"))
+            data = json.loads(self._config_file.read_text(encoding="utf-8"))
+            # Automatically scrub legacy 'last_opened' timestamps if present
+            recents = data.get("recents", [])
+            if isinstance(recents, list) and any(isinstance(r, dict) and "last_opened" in r for r in recents):
+                data["recents"] = [
+                    {"path": r.get("path", ""), "name": r.get("name", "")}
+                    for r in recents
+                    if isinstance(r, dict) and r.get("path")
+                ]
+                self._data = data
+                self._save()
+            return data
         except Exception:
             return {"recents": [], "auto_lock_idle_minutes": 15, "minimize_to_tray_lock": False}
 
@@ -79,18 +88,16 @@ class AppConfig:
                 RecentContainerItem(
                     file_path=fp,
                     display_name=raw.get("name") or Path(fp).name,
-                    last_opened_epoch_ms=int(raw.get("last_opened", 0)),
                     pending_journal=pending,
                 )
             )
-        items.sort(key=lambda x: x.last_opened_epoch_ms, reverse=True)
         return items
 
     def add_or_update_recent(self, file_path: str | Path) -> None:
         resolved = str(Path(file_path).resolve())
         name = Path(resolved).name
         recents = [r for r in self._data.get("recents", []) if r.get("path") != resolved]
-        recents.insert(0, {"path": resolved, "name": name, "last_opened": int(time.time() * 1000)})
+        recents.insert(0, {"path": resolved, "name": name})
         self._data["recents"] = recents[:15]
         self._save()
 

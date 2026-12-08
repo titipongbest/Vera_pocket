@@ -308,3 +308,27 @@ def test_pc_lock_vault_auto_closes_and_wipes_open_viewer_dialog(tmp_path: Path):
     assert win.stack.currentWidget() is win.home_page
     win.config.remove_recent(str(Path(src_id).resolve()))
     win.close()
+
+
+def test_config_does_not_store_or_keep_last_opened_timestamp(tmp_path: Path, monkeypatch):
+    import json
+    from verapocket_pc.core.config import AppConfig
+
+    monkeypatch.setattr(AppConfig, "_resolve_app_data_dir", staticmethod(lambda: tmp_path / "cfg"))
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    # Seed legacy config.json with last_opened timestamp
+    (cfg_dir / "config.json").write_text(
+        json.dumps({"recents": [{"path": "/tmp/a.hc", "name": "a.hc", "last_opened": 1700000000000}]}),
+        encoding="utf-8",
+    )
+
+    cfg = AppConfig()
+    saved_text = (cfg_dir / "config.json").read_text(encoding="utf-8")
+    assert "last_opened" not in saved_text
+
+    cfg.add_or_update_recent(tmp_path / "b.hc")
+    saved_text_after = (cfg_dir / "config.json").read_text(encoding="utf-8")
+    assert "last_opened" not in saved_text_after
+    recents = cfg.load_recent_containers()
+    assert [r.display_name for r in recents] == ["b.hc", "a.hc"]
