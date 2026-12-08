@@ -1202,8 +1202,9 @@ private fun VaultExplorerScreen(
     viewModel: VaultViewModel
 ) {
     val context = LocalContext.current
+    var pendingExternalOpenEntry by remember { mutableStateOf<VaultFileEntry?>(null) }
     val openExternally: (VaultFileEntry) -> Unit = { entry ->
-        viewModel.openEntryExternally(context, entry)
+        pendingExternalOpenEntry = entry
     }
 
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -2025,6 +2026,37 @@ private fun VaultExplorerScreen(
                 pendingRenameEntry = detailsTarget
             },
             onDismiss = { pendingDetailsEntry = null }
+        )
+    }
+
+    val externalOpenTarget = pendingExternalOpenEntry
+    if (externalOpenTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingExternalOpenEntry = null },
+            title = { Text("คำเตือนความเป็นส่วนตัว", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "ต้องการเปิด '${externalOpenTarget.name}' ด้วยแอปภายนอกใช่หรือไม่?\n\n" +
+                        "• VeraPocket จะสตรีมจาก RAM โดยไม่สร้างไฟล์ชั่วคราว และจะตัดสิทธิ์ทันทีเมื่อกดล็อก\n" +
+                        "• อย่างไรก็ตาม แอปภายนอก (เช่น แอปเล่นวิดีโอหรือ PDF อื่น) อาจบันทึกประวัติชื่อไฟล์หรือภาพปกไว้ในแคชของแอปนั้นเอง\n\n" +
+                        "แนะนำให้เปิดดูด้วยตัวเล่นในแอป VeraPocket เพื่อความเป็นส่วนตัวสูงสุด"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingExternalOpenEntry = null
+                        viewModel.openEntryExternally(context, externalOpenTarget)
+                    }
+                ) {
+                    Text("เปิดด้วยแอปภายนอก")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingExternalOpenEntry = null }) {
+                    Text("ยกเลิก")
+                }
+            }
         )
     }
 

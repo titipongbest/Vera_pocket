@@ -64,6 +64,9 @@ object VaultSessionManager {
         if (current != null) {
             runCatching { current.volume.close() }
         }
+        runCatching {
+            com.titipong.verapocket.guard.AndroidContentBlockSource.purgeStagedContainers(context)
+        }
         VaultGuardService.stop(context)
         runCatching {
             context.contentResolver.notifyChange(

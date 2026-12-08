@@ -84,9 +84,55 @@ class FileChannelBlockSource(
         runCatching { channel.close() }
         runCatching { raf.close() }
         if (deleteAndWipeOnClose && file.exists()) {
-            runCatching { file.delete() }
+            secureWipeAndDeleteFile(file)
         }
     }
+}
+
+/**
+ * Overwrites container header regions (or the entire file if <= 4 MiB) with zeroes, fsyncs,
+ * and deletes the file so no staged encrypted container copy survives lock or force-kill.
+ */
+internal fun secureWipeAndDeleteFile(file: File): Boolean {
+    if (!file.exists()) return true
+    runCatching {
+        val len = file.length()
+        if (len > 0L) {
+            RandomAccessFile(file, "rw").use { raf ->
+                val zeros = ByteArray(16 * 1024)
+                if (len <= 4L * 1024L * 1024L) {
+                    var remaining = len
+                    raf.seek(0L)
+                    while (remaining > 0L) {
+                        val step = minOf(remaining, zeros.size.toLong()).toInt()
+                        raf.write(zeros, 0, step)
+                        remaining -= step
+                    }
+                } else {
+                    // Destroy primary + hidden header slots (first 256 KiB)
+                    var remainingHead = minOf(len, 256L * 1024L)
+                    raf.seek(0L)
+                    while (remainingHead > 0L) {
+                        val step = minOf(remainingHead, zeros.size.toLong()).toInt()
+                        raf.write(zeros, 0, step)
+                        remainingHead -= step
+                    }
+                    // Destroy embedded backup header slots (last 128 KiB)
+                    val tailLen = minOf(len, 128L * 1024L)
+                    val tailStart = (len - tailLen).coerceAtLeast(0L)
+                    var remainingTail = tailLen
+                    raf.seek(tailStart)
+                    while (remainingTail > 0L) {
+                        val step = minOf(remainingTail, zeros.size.toLong()).toInt()
+                        raf.write(zeros, 0, step)
+                        remainingTail -= step
+                    }
+                }
+                runCatching { raf.fd.sync() }
+            }
+        }
+    }
+    return runCatching { file.delete() }.getOrDefault(false)
 }
 
 /**
@@ -188,6 +234,26 @@ class ParcelFileDescriptorBlockSource(
 }
 
 object AndroidContentBlockSource {
+
+    private const val STAGED_DIR_NAME = "staged_containers"
+
+    /**
+     * Securely wipes and deletes any leftover staged container copies inside `noBackupFilesDir/staged_containers`
+     * (for example, if the process was previously force-killed while a stream-only cloud container was open).
+     */
+    fun purgeStagedContainers(context: Context): Int {
+        val stageDir = File(context.noBackupFilesDir, STAGED_DIR_NAME)
+        if (!stageDir.exists() || !stageDir.isDirectory) return 0
+        var removed = 0
+        stageDir.listFiles()?.forEach { child ->
+            if (child.isFile) {
+                if (secureWipeAndDeleteFile(child)) {
+                    removed++
+                }
+            }
+        }
+        return removed
+    }
 
     /**
      * Opens any `file://` or `content://` URI reliably on Android:

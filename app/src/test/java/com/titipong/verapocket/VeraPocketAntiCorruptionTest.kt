@@ -610,6 +610,29 @@ class VeraPocketAntiCorruptionTest {
         }
     }
 
+    @Test
+    fun testStagedContainerSecureWipeAndDeleteOnClose() {
+        val tempDir = Files.createTempDirectory("vp_staged_wipe_test").toFile()
+        val stagedFile = File(tempDir, "ro_deadbeef.hc")
+        val dummyData = ByteArray(128 * 1024) { idx -> ((idx * 19 + 3) and 0xFF).toByte() }
+        stagedFile.writeBytes(dummyData)
+        assertTrue(stagedFile.exists())
+
+        val source = com.titipong.verapocket.guard.FileChannelBlockSource(
+            file = stagedFile,
+            canWrite = false,
+            sourceId = "content://cloud/mock.hc",
+            deleteAndWipeOnClose = true
+        )
+        val probe = ByteArray(64)
+        source.readFully(0L, probe)
+        assertArrayEquals(dummyData.copyOfRange(0, 64), probe)
+
+        source.close()
+        assertFalse("Staged container must be securely wiped and deleted on close()", stagedFile.exists())
+        tempDir.deleteRecursively()
+    }
+
     private fun hexToBytes(hex: String): ByteArray {
         val clean = hex.trim()
         return ByteArray(clean.length / 2) { idx ->

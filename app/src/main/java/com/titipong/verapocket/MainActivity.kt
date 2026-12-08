@@ -33,6 +33,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         com.titipong.verapocket.service.VaultGuardService.ensureChannel(this)
+        if (com.titipong.verapocket.service.VaultSessionManager.activeSession.value == null) {
+            val appCtx = applicationContext
+            kotlin.concurrent.thread(name = "VeraPocketStagedPurge", isDaemon = true) {
+                runCatching {
+                    com.titipong.verapocket.guard.AndroidContentBlockSource.purgeStagedContainers(appCtx)
+                }
+            }
+        }
         requestNotificationPermissionIfNeeded()
         handleIncomingContainerIntent(intent)
 
