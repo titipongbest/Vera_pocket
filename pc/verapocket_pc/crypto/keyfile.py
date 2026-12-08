@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from .crc32 import RollingPoolCrc32
+from .models import wipe_bytearray
 
 LEGACY_POOL_SIZE = 64
 EXTENDED_POOL_SIZE = 128
@@ -23,31 +24,34 @@ def apply_keyfiles(
 
     pool_size = LEGACY_POOL_SIZE if len(password_bytes) <= LEGACY_POOL_SIZE else EXTENDED_POOL_SIZE
     pool = bytearray(pool_size)
-    copy_len = min(len(password_bytes), pool_size)
-    pool[:copy_len] = password_bytes[:copy_len]
+    try:
+        copy_len = min(len(password_bytes), pool_size)
+        pool[:copy_len] = password_bytes[:copy_len]
 
-    for kf in keyfile_paths_or_bytes:
-        if isinstance(kf, (bytes, bytearray)):
-            raw = bytes(kf[:MAX_KEYFILE_READ_BYTES])
-        else:
-            with open(kf, "rb") as f:
-                raw = f.read(MAX_KEYFILE_READ_BYTES)
-        if not raw:
-            raise ValueError("Keyfile cannot be empty (0 bytes)")
+        for kf in keyfile_paths_or_bytes:
+            if isinstance(kf, (bytes, bytearray)):
+                raw = bytes(kf[:MAX_KEYFILE_READ_BYTES])
+            else:
+                with open(kf, "rb") as f:
+                    raw = f.read(MAX_KEYFILE_READ_BYTES)
+            if not raw:
+                raise ValueError("Keyfile cannot be empty (0 bytes)")
 
-        rolling = RollingPoolCrc32()
-        pool_pos = 0
-        for b in raw:
-            crc = rolling.process(b)
-            pool[pool_pos] = (pool[pool_pos] + ((crc >> 24) & 0xFF)) & 0xFF
-            pool_pos += 1
-            pool[pool_pos] = (pool[pool_pos] + ((crc >> 16) & 0xFF)) & 0xFF
-            pool_pos += 1
-            pool[pool_pos] = (pool[pool_pos] + ((crc >> 8) & 0xFF)) & 0xFF
-            pool_pos += 1
-            pool[pool_pos] = (pool[pool_pos] + (crc & 0xFF)) & 0xFF
-            pool_pos += 1
-            if pool_pos >= pool_size:
-                pool_pos = 0
+            rolling = RollingPoolCrc32()
+            pool_pos = 0
+            for b in raw:
+                crc = rolling.process(b)
+                pool[pool_pos] = (pool[pool_pos] + ((crc >> 24) & 0xFF)) & 0xFF
+                pool_pos += 1
+                pool[pool_pos] = (pool[pool_pos] + ((crc >> 16) & 0xFF)) & 0xFF
+                pool_pos += 1
+                pool[pool_pos] = (pool[pool_pos] + ((crc >> 8) & 0xFF)) & 0xFF
+                pool_pos += 1
+                pool[pool_pos] = (pool[pool_pos] + (crc & 0xFF)) & 0xFF
+                pool_pos += 1
+                if pool_pos >= pool_size:
+                    pool_pos = 0
 
-    return bytes(pool)
+        return bytes(pool)
+    finally:
+        wipe_bytearray(pool)

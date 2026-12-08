@@ -224,3 +224,87 @@ def test_backup_header_recovery_and_wal_rollback(tmp_path: Path):
         override_iterations=100,
     ) as vol:
         assert not vol.opened_via_backup_header
+
+
+def test_xts_and_cipher_subkeys_wiped_on_close():
+    for cipher in (
+        VeraCryptCipher.AES_256,
+        VeraCryptCipher.SERPENT_256,
+        VeraCryptCipher.TWOFISH_256,
+        VeraCryptCipher.AES_TWOFISH_SERPENT,
+    ):
+        keys = bytes((i * 11 + 5) & 0xFF for i in range(cipher.xts_total_key_bytes))
+        eng = XtsEngine(cipher, keys)
+        stages = list(eng._stages)
+        serpent_rks = [s._main._rk for s in stages if hasattr(s._main, "_rk")]
+        twofish_ks = [s._main._k for s in stages if hasattr(s._main, "_k")]
+        twofish_s0s = [s._main._s0 for s in stages if hasattr(s._main, "_s0")]
+        aes_xts_keys = [s._xts_key for s in stages if s._xts_key is not None]
+
+        eng.close()
+
+        assert eng._primary == bytearray(len(eng._primary))
+        assert eng._secondary == bytearray(len(eng._secondary))
+        assert eng._stages == []
+        for xk in aes_xts_keys:
+            assert xk == bytearray(len(xk))
+        for rk in serpent_rks:
+            assert rk == []
+        for tk in twofish_ks:
+            assert tk == []
+        for s0 in twofish_s0s:
+            assert s0 == []
+        with pytest.raises(RuntimeError):
+            eng.encrypt_bytes(b"\x00" * 512, 0)
+
+
+def test_pc_lock_vault_auto_closes_and_wipes_open_viewer_dialog(tmp_path: Path):
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    from verapocket_pc.ui.main_window import VeraPocketMainWindow
+    from verapocket_pc.ui.viewers import InAppTextViewerDialog
+
+    app = QApplication.instance() or QApplication([])
+    raw = bytearray(1 * 1024 * 1024)
+    src_id = str(tmp_path / "privacy_test.hc")
+    GuardedVeraCryptVolume.create_container(
+        block_source=InMemoryBlockSource(raw, src_id),
+        total_container_bytes=len(raw),
+        password="pw-privacy-check",
+        override_iterations=100,
+    )
+    vol = GuardedVeraCryptVolume.open(
+        block_source=InMemoryBlockSource(raw, src_id),
+        password="pw-privacy-check",
+        journal_dir=tmp_path / "j_priv",
+        read_only_shield=False,
+        override_iterations=100,
+    )
+    fs = VaultFileSystem.mount(vol)
+    fs.write_file("/secret_note.txt", "TOP-SECRET-CONTENT-999".encode("utf-8"))
+    entry = next(e for e in fs.list_directory("/") if e.name == "secret_note.txt")
+
+    win = VeraPocketMainWindow()
+    win._enter_unlocked_session(src_id, vol, fs)
+    dlg = InAppTextViewerDialog(
+        fs, entry, can_modify=True, on_saved=lambda: None, on_export=lambda _e: None, parent=win
+    )
+    assert "TOP-SECRET-CONTENT-999" in dlg.editor.toPlainText()
+
+    # Simulate Idle Auto-Lock / System Tray Lock firing while the viewer dialog is open
+    QTimer.singleShot(50, lambda: win.lock_vault(silent=True))
+    win._exec_vault_dialog(dlg)
+    app.processEvents()
+
+    assert vol.is_closed
+    assert win.volume is None
+    assert win.fs is None
+    assert dlg.editor.toPlainText() == ""
+    assert win._active_vault_dialogs == []
+    assert win.file_table.rowCount() == 0
+    assert win.stack.currentWidget() is win.home_page
+    win.config.remove_recent(str(Path(src_id).resolve()))
+    win.close()

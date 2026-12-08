@@ -15,18 +15,25 @@ def _rotr32(x: int, n: int) -> int:
 class AesBlockCipher:
     """Hardware-accelerated AES-256 ECB cipher backed by OpenSSL via cryptography."""
 
-    def __init__(self, key32: bytes) -> None:
+    def __init__(self, key32: bytes | bytearray) -> None:
         if len(key32) != 32:
             raise ValueError("AES-256 requires a 32-byte key")
-        self._cipher = Cipher(algorithms.AES(key32), modes.ECB())
+        self._cipher: Cipher | None = Cipher(algorithms.AES(key32), modes.ECB())
 
     def encrypt_blocks(self, data: bytes) -> bytes:
+        if self._cipher is None:
+            raise RuntimeError("AesBlockCipher has been closed and wiped")
         enc = self._cipher.encryptor()
         return enc.update(data) + enc.finalize()
 
     def decrypt_blocks(self, data: bytes) -> bytes:
+        if self._cipher is None:
+            raise RuntimeError("AesBlockCipher has been closed and wiped")
         dec = self._cipher.decryptor()
         return dec.update(data) + dec.finalize()
+
+    def close(self) -> None:
+        self._cipher = None
 
 
 class SerpentBlockCipher:
@@ -37,7 +44,7 @@ class SerpentBlockCipher:
 
     _PHI = 0x9E3779B9
 
-    def __init__(self, key32: bytes) -> None:
+    def __init__(self, key32: bytes | bytearray) -> None:
         if len(key32) != 32:
             raise ValueError("Serpent-256 requires a 32-byte key")
         w = list(struct.unpack("<8I", key32)) + [0] * 132
@@ -51,6 +58,10 @@ class SerpentBlockCipher:
             sb_idx = (3 - r) % 8
             a, b, c, d = k[r * 4], k[r * 4 + 1], k[r * 4 + 2], k[r * 4 + 3]
             self._rk.append(self._sbox(sb_idx, a, b, c, d))
+        for i in range(len(w)):
+            w[i] = 0
+        for i in range(len(k)):
+            k[i] = 0
 
     @staticmethod
     def _sbox(idx: int, x0: int, x1: int, x2: int, x3: int) -> tuple[int, int, int, int]:
@@ -251,6 +262,11 @@ class SerpentBlockCipher:
     def decrypt_blocks(self, data: bytes) -> bytes:
         return b"".join(self.decrypt_block(data[i : i + 16]) for i in range(0, len(data), 16))
 
+    def close(self) -> None:
+        for i in range(len(self._rk)):
+            self._rk[i] = (0, 0, 0, 0)
+        self._rk.clear()
+
 
 # Precompute Twofish q0, q1, MDS, and RS tables once at module import
 def _gf_mul(a: int, b: int, poly: int) -> int:
@@ -316,7 +332,7 @@ _TF_MDS_COL = [
 class TwofishBlockCipher:
     """Standard Twofish-256 block cipher matching VeraCrypt / BouncyCastle TwofishEngine."""
 
-    def __init__(self, key32: bytes) -> None:
+    def __init__(self, key32: bytes | bytearray) -> None:
         if len(key32) != 32:
             raise ValueError("Twofish-256 requires a 32-byte key")
         me = [struct.unpack_from("<I", key32, i * 8)[0] for i in range(4)]
@@ -362,6 +378,10 @@ class TwofishBlockCipher:
             b = _rotl32(self._h((2 * i + 1) * rho, mo), 8)
             self._k[2 * i] = (a + b) & 0xFFFFFFFF
             self._k[2 * i + 1] = _rotl32((a + 2 * b) & 0xFFFFFFFF, 9)
+
+        for lst in (me, mo, s_words, s_rev, s0b, s1b, s2b, s3b):
+            for idx in range(len(lst)):
+                lst[idx] = 0
 
     @staticmethod
     def _h(x: int, l_words: list[int]) -> int:
@@ -433,3 +453,9 @@ class TwofishBlockCipher:
 
     def decrypt_blocks(self, data: bytes) -> bytes:
         return b"".join(self.decrypt_block(data[i : i + 16]) for i in range(0, len(data), 16))
+
+    def close(self) -> None:
+        for tbl in (self._s0, self._s1, self._s2, self._s3, self._k):
+            for i in range(len(tbl)):
+                tbl[i] = 0
+            tbl.clear()

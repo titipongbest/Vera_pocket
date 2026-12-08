@@ -230,6 +230,26 @@ class InAppPhotoViewerDialog(QDialog):
         else:
             super().keyPressEvent(event)
 
+    def wipe_memory(self) -> None:
+        self._base_pixmap = None
+        self.img_label.setPixmap(QPixmap())
+        self.img_label.clear()
+        self._siblings.clear()
+        self.title_lbl.clear()
+        self.counter_lbl.clear()
+
+    def wipe_and_close(self) -> None:
+        self.wipe_memory()
+        self.reject()
+
+    def done(self, r: int) -> None:
+        self.wipe_memory()
+        super().done(r)
+
+    def closeEvent(self, event) -> None:
+        self.wipe_memory()
+        super().closeEvent(event)
+
 
 # ==============================================================================
 # 2. Zero-Temp-File In-App Video Player (QtMultimedia + Seekable RAM QIODevice)
@@ -496,11 +516,36 @@ class InAppVideoPlayerDialog(QDialog):
         else:
             super().keyPressEvent(event)
 
-    def closeEvent(self, event) -> None:
-        self.player.stop()
+    def wipe_memory(self) -> None:
+        try:
+            if self.isFullScreen():
+                self.showNormal()
+        except Exception:
+            pass
+        try:
+            self.player.stop()
+            self.player.setSource(QUrl())
+        except Exception:
+            pass
         if self._io_dev is not None:
-            self._io_dev.close()
+            try:
+                self._io_dev.close()
+            except Exception:
+                pass
             self._io_dev = None
+        self._siblings.clear()
+        self.title_lbl.clear()
+
+    def wipe_and_close(self) -> None:
+        self.wipe_memory()
+        self.reject()
+
+    def done(self, r: int) -> None:
+        self.wipe_memory()
+        super().done(r)
+
+    def closeEvent(self, event) -> None:
+        self.wipe_memory()
         super().closeEvent(event)
 
 
@@ -667,7 +712,8 @@ class InAppPdfViewerDialog(QDialog):
         if 0 <= idx < len(self._page_widgets):
             self.scroll.ensureWidgetVisible(self._page_widgets[idx], 0, 0)
 
-    def closeEvent(self, event) -> None:
+    def wipe_memory(self) -> None:
+        self._clear_pages()
         if self._doc is not None:
             try:
                 self._doc.close()
@@ -675,6 +721,18 @@ class InAppPdfViewerDialog(QDialog):
                 pass
             self._doc = None
         self._pdf_bytes = b""
+        self.title_lbl.clear()
+
+    def wipe_and_close(self) -> None:
+        self.wipe_memory()
+        self.reject()
+
+    def done(self, r: int) -> None:
+        self.wipe_memory()
+        super().done(r)
+
+    def closeEvent(self, event) -> None:
+        self.wipe_memory()
         super().closeEvent(event)
 
 
@@ -747,3 +805,26 @@ class InAppTextViewerDialog(QDialog):
             self._save()
         else:
             super().keyPressEvent(event)
+
+    def wipe_memory(self) -> None:
+        try:
+            self.editor.setPlainText("")
+            self.editor.clear()
+            doc = self.editor.document()
+            if doc is not None:
+                doc.clearUndoRedoStacks()
+                doc.clear()
+        except Exception:
+            pass
+
+    def wipe_and_close(self) -> None:
+        self.wipe_memory()
+        self.reject()
+
+    def done(self, r: int) -> None:
+        self.wipe_memory()
+        super().done(r)
+
+    def closeEvent(self, event) -> None:
+        self.wipe_memory()
+        super().closeEvent(event)

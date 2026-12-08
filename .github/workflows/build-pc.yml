@@ -26,9 +26,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r pc/requirements.txt
 
-      - name: Run Unit Tests (Crypto, WAL, FAT, Timestamps)
+      - name: Run Unit Tests (Crypto, WAL, FAT, Timestamps, Privacy)
         env:
           PYTHONPATH: ${{ github.workspace }}\pc
+          QT_QPA_PLATFORM: offscreen
         run: |
           pytest -v pc/tests/test_verapocket_pc.py
 
@@ -83,6 +84,7 @@ jobs:
             Download **VeraPocket-PC-v${{ steps.ver.outputs.name }}.exe** below to run directly on Windows 10/11 *(no installation required, 100% offline, zero plaintext temp files)*.
 
             ### Highlights (`pc-v${{ steps.ver.outputs.name }}`)
+            - **Zero-Residue Privacy Hardening (`pc-v1.0.3`)**: Auto-closes & wipes all open child viewer/vault dialogs (Photo, Video, PDF, Text, File Details, Rename, Move, Health) immediately on Lock, Idle Auto-Lock, or System Tray Lock; clears breadcrumbs/labels/password fields; upgrades `wipe_bytearray` to `ctypes.memset` C-buffer zeroing; wipes Serpent/Twofish round subkeys & keyfile mixing pool; triggers `gc.collect()` on vault lock
             - **Polished Modern Light Emerald UI (`pc-v1.0.2`)**: Fixed background patches behind text labels/checkboxes, added soft card elevation shadows, mint-tinted Hero banner, sleek ghost toolbar buttons, pill search bar, clean gridless file rows, and unified white sidebar card
             - **Full VeraCrypt Compatibility (100% compatible with VeraPocket Android & Desktop VeraCrypt):** All 8 single & cascade XTS ciphers (`AES-256`, `Serpent-256`, `Twofish-256`, cascades), all 5 KDFs (`SHA-512`, `SHA-256`, `BLAKE2s-256`, `Whirlpool`, `Argon2id`) with parallel auto-detection, PIM, Multi-Keyfiles, Hidden Volume unlock & protection, Embedded Backup Header recovery, Header Repair, and `.vcbak` backup/restore
             - **Anti-Corruption Engine:** Read-Only Shield default, Atomic Pre-Image Rollback Journal (`.vpjournal` WAL), and full FAT12/16/32 + exFAT read/write drivers

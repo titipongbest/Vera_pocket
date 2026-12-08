@@ -1,14 +1,26 @@
 from __future__ import annotations
 
+import ctypes
 from enum import Enum
 from typing import Tuple
 
 
 def wipe_bytearray(buf: bytearray | None) -> None:
+    """Zeroes the underlying C buffer of a bytearray in-place."""
     if buf is None:
         return
-    for i in range(len(buf)):
-        buf[i] = 0
+    n = len(buf)
+    if n == 0:
+        return
+    try:
+        raw = (ctypes.c_char * n).from_buffer(buf)
+        try:
+            ctypes.memset(ctypes.addressof(raw), 0, n)
+        finally:
+            del raw
+    except Exception:
+        for i in range(n):
+            buf[i] = 0
 
 
 class PrimitiveBlockCipher(Enum):

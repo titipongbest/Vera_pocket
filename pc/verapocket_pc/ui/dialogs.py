@@ -95,6 +95,7 @@ class _UnlockWorker(QThread):
             protect_hidden_pw,
             protect_hidden_pim,
         ) = self._args
+        self._args = None
         src = None
         vol = None
         try:
@@ -335,6 +336,11 @@ class UnlockContainerDialog(QDialog):
             return
         self.reject()
 
+    def done(self, r: int) -> None:
+        self.pw_edit.clear()
+        self.hidden_pw_edit.clear()
+        super().done(r)
+
 
 class _CreateWorker(QThread):
     progress_sig = Signal(int)
@@ -357,6 +363,7 @@ class _CreateWorker(QThread):
 
     def run(self) -> None:
         dest_path, total_bytes, password, cipher, hash_alg, pim, keyfiles, label = self._args
+        self._args = None
         try:
             with FileBlockSource(dest_path, read_only=False) as src:
                 GuardedVeraCryptVolume.create_container(
@@ -598,6 +605,11 @@ class CreateContainerDialog(QDialog):
         self.status_lbl.setText(f"❌ สร้างคอนเทนเนอร์ไม่สำเร็จ: {msg}")
         self.status_lbl.setStyleSheet("color: #DC2626;")
 
+    def done(self, r: int) -> None:
+        self.pw_edit.clear()
+        self.pw2_edit.clear()
+        super().done(r)
+
 
 class RenameEntryDialog(QDialog):
     def __init__(self, entry: VaultFileEntry, parent=None) -> None:
@@ -820,6 +832,15 @@ class FileDetailsDialog(QDialog):
         self.sha_lbl.setText(digest)
         self.sha_btn.setEnabled(True)
 
+    def wipe_and_close(self) -> None:
+        if self._sha_worker is not None and self._sha_worker.isRunning():
+            try:
+                self._sha_worker.quit()
+                self._sha_worker.wait(500)
+            except Exception:
+                pass
+        self.reject()
+
 
 class VolumeHealthDialog(QDialog):
     """Volume Health Inspector, WAL Rollback, Header Repair, and External .vcbak Backup/Restore."""
@@ -943,7 +964,10 @@ class VolumeHealthDialog(QDialog):
         row.addWidget(ok)
         lay.addLayout(row)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            return edit.text()
+            val = edit.text()
+            edit.clear()
+            return val
+        edit.clear()
         return None
 
     def _rollback_wal(self) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import io
 import os
 import time
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -121,6 +123,7 @@ class VeraPocketMainWindow(QMainWindow):
         self._active_category: MediaCategory = MediaCategory.ALL
         self._grid_mode: bool = False
         self._thumb_cache: dict[str, QPixmap] = {}
+        self._active_vault_dialogs: list[QDialog] = []
         self._last_activity_ts = time.monotonic()
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
@@ -710,7 +713,53 @@ class VeraPocketMainWindow(QMainWindow):
                 "แนะนำให้เปิดเมนู '🩺 สุขภาพ' เพื่อกด 'ซ่อมแซม Header หลัก & สำรอง'",
             )
 
+    def _exec_vault_dialog(self, dlg: QDialog) -> int:
+        self._active_vault_dialogs.append(dlg)
+        try:
+            return dlg.exec()
+        finally:
+            if dlg in self._active_vault_dialogs:
+                self._active_vault_dialogs.remove(dlg)
+
+    def _close_all_vault_dialogs(self) -> None:
+        # Close tracked vault dialogs first (newest on top) so viewers stop reading before XTS wipe
+        for dlg in list(reversed(self._active_vault_dialogs)):
+            try:
+                wipe_fn = getattr(dlg, "wipe_and_close", None)
+                if callable(wipe_fn):
+                    wipe_fn()
+                else:
+                    dlg.reject()
+                    dlg.close()
+            except Exception:
+                pass
+        self._active_vault_dialogs.clear()
+
+        # Catch any other open child QDialog (e.g. QInputDialog / QMessageBox) owned by main window
+        for child in list(self.findChildren(QDialog)):
+            try:
+                if child.isVisible():
+                    wipe_fn = getattr(child, "wipe_and_close", None)
+                    if callable(wipe_fn):
+                        wipe_fn()
+                    else:
+                        child.reject()
+                        child.close()
+            except Exception:
+                pass
+
+    def _clear_breadcrumbs(self) -> None:
+        while self.breadcrumb_lay.count():
+            it = self.breadcrumb_lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+
     def lock_vault(self, silent: bool = False, banner_msg: str | None = None) -> None:
+        # 1. Immediately close & wipe all open viewer/vault child dialogs (Auto-Lock & Tray Lock safe)
+        self._close_all_vault_dialogs()
+
+        # 2. Wipe XTS keys, Serpent/Twofish subkeys, Master Key, and close container handle
         if self.volume is not None:
             try:
                 self.volume.close()
@@ -719,13 +768,20 @@ class VeraPocketMainWindow(QMainWindow):
         self.volume = None
         self.fs = None
         self.container_path = None
+        self.current_path = "/"
+        self._nav_history.clear()
         self._current_entries.clear()
         self._filtered_entries.clear()
         self._thumb_cache.clear()
         self.file_table.setRowCount(0)
         self.file_grid.clear()
         self.folder_tree.clear()
+        self._clear_breadcrumbs()
         self.search_edit.clear()
+        self.vault_title_lbl.setText("Vault")
+        self.vol_meta_lbl.clear()
+        self.vol_space_bar.setValue(0)
+        self.vol_space_bar.setFormat("")
         self.batch_bar.setVisible(False)
         self.stack.setCurrentWidget(self.home_page)
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
@@ -733,8 +789,9 @@ class VeraPocketMainWindow(QMainWindow):
             self.tray_icon.setToolTip(f"{APP_NAME} — ล็อกอยู่")
             self.tray_icon.hide()
         self._refresh_home_recents()
+        gc.collect()
         if not silent:
-            msg = banner_msg or "ล็อกโวลุ่มและล้างกุญแจ XTS ในหน่วยความจำเรียบร้อยแล้ว"
+            msg = banner_msg or "ล็อกโวลุ่ม ปิดหน้าต่างทั้งหมด และล้างกุญแจในหน่วยความจำเรียบร้อยแล้ว"
             self.status_bar.showMessage(f"🔒 {msg}", 8000)
 
     def _update_shield_ui(self) -> None:
@@ -1028,7 +1085,9 @@ class VeraPocketMainWindow(QMainWindow):
             if entry not in imgs:
                 imgs = [entry]
             idx = imgs.index(entry)
-            InAppPhotoViewerDialog(self.fs, imgs, idx, lambda e: self._export_entries([e]), self).exec()
+            self._exec_vault_dialog(
+                InAppPhotoViewerDialog(self.fs, imgs, idx, lambda e: self._export_entries([e]), self)
+            )
             return
 
         if is_video(entry.name):
@@ -1036,11 +1095,15 @@ class VeraPocketMainWindow(QMainWindow):
             if entry not in vids:
                 vids = [entry]
             idx = vids.index(entry)
-            InAppVideoPlayerDialog(self.fs, vids, idx, lambda e: self._export_entries([e]), self).exec()
+            self._exec_vault_dialog(
+                InAppVideoPlayerDialog(self.fs, vids, idx, lambda e: self._export_entries([e]), self)
+            )
             return
 
         if is_pdf(entry.name):
-            InAppPdfViewerDialog(self.fs, entry, lambda e: self._export_entries([e]), self).exec()
+            self._exec_vault_dialog(
+                InAppPdfViewerDialog(self.fs, entry, lambda e: self._export_entries([e]), self)
+            )
             return
 
         if is_text_file(entry.name) or entry.size_bytes <= 256 * 1024:
@@ -1049,20 +1112,22 @@ class VeraPocketMainWindow(QMainWindow):
                 head = self.fs.read_file(entry.path)[:4096]
                 if is_text_file(entry.name) or b"\x00" not in head:
                     can_edit = not self.volume.is_read_only_shield_active
-                    InAppTextViewerDialog(
-                        self.fs,
-                        entry,
-                        can_edit,
-                        on_saved=self._reload_current_dir,
-                        on_export=lambda e: self._export_entries([e]),
-                        parent=self,
-                    ).exec()
+                    self._exec_vault_dialog(
+                        InAppTextViewerDialog(
+                            self.fs,
+                            entry,
+                            can_edit,
+                            on_saved=self._reload_current_dir,
+                            on_export=lambda e: self._export_entries([e]),
+                            parent=self,
+                        )
+                    )
                     return
             except Exception:
                 pass
 
         # Binary / other file -> open Rich Details Dialog (with export + SHA-256)
-        FileDetailsDialog(self.fs, entry, self).exec()
+        self._exec_vault_dialog(FileDetailsDialog(self.fs, entry, self))
 
     # ==========================================================================
     # Context Menus
@@ -1280,7 +1345,7 @@ class VeraPocketMainWindow(QMainWindow):
             return
         entry = sel[0]
         dlg = RenameEntryDialog(entry, self)
-        if dlg.exec() == RenameEntryDialog.DialogCode.Accepted and dlg.new_name:
+        if self._exec_vault_dialog(dlg) == RenameEntryDialog.DialogCode.Accepted and dlg.new_name:
             try:
                 self.fs.rename(entry.path, dlg.new_name)
                 self._reload_current_dir(refresh_tree=entry.is_directory)
@@ -1296,7 +1361,7 @@ class VeraPocketMainWindow(QMainWindow):
             return
         excluded = {e.path for e in sel if e.is_directory}
         dlg = MoveTargetDialog(self.fs, excluded, self)
-        if dlg.exec() == MoveTargetDialog.DialogCode.Accepted and dlg.selected_dir is not None:
+        if self._exec_vault_dialog(dlg) == MoveTargetDialog.DialogCode.Accepted and dlg.selected_dir is not None:
             try:
                 for e in sel:
                     self.fs.move(e.path, dlg.selected_dir)
@@ -1311,7 +1376,7 @@ class VeraPocketMainWindow(QMainWindow):
             return
         sel = self._selected_entries()
         if len(sel) == 1:
-            FileDetailsDialog(self.fs, sel[0], self).exec()
+            self._exec_vault_dialog(FileDetailsDialog(self.fs, sel[0], self))
 
     def _delete_selected(self) -> None:
         if not self._require_safe_write() or self.fs is None:
@@ -1350,7 +1415,9 @@ class VeraPocketMainWindow(QMainWindow):
     def _open_health_dialog(self) -> None:
         if self.volume is None or self.fs is None:
             return
-        VolumeHealthDialog(self.volume, self.fs, on_changed=self._refresh_volume_summary, parent=self).exec()
+        self._exec_vault_dialog(
+            VolumeHealthDialog(self.volume, self.fs, on_changed=self._refresh_volume_summary, parent=self)
+        )
 
     def _reload_current_dir(self, refresh_tree: bool = False) -> None:
         if self.fs is None:

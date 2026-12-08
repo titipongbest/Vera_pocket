@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import hmac
 import os
 import threading
@@ -236,7 +237,7 @@ class GuardedVeraCryptVolume:
             )
             hidden_info.wipe_secrets()
 
-        xts = XtsEngine(active_header.cipher, bytes(active_header.master_key_data))
+        xts = XtsEngine(active_header.cipher, active_header.master_key_data)
         return cls(
             block_source=block_source,
             header_info=active_header,
@@ -314,7 +315,7 @@ class GuardedVeraCryptVolume:
             block_source.write_fully(0, primary_slot)
             block_source.write_fully(VeraCryptHeader.HIDDEN_HEADER_OFFSET, hidden_random)
 
-            with XtsEngine(cipher, bytes(master_key)) as data_xts:
+            with XtsEngine(cipher, master_key) as data_xts:
                 chunk_bytes = 256 * 1024
                 zeros_full = b"\x00" * chunk_bytes
                 written = 0
@@ -668,6 +669,7 @@ class GuardedVeraCryptVolume:
                     self._block_source.close()
                 except Exception:
                     pass
+                gc.collect()
 
     def __enter__(self) -> GuardedVeraCryptVolume:
         return self
